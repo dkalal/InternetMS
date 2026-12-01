@@ -1,8 +1,11 @@
 {% extends 'base.html' %}{% load static number_display %}
-{% block title %}Optional packaging / {{ product.name }}{% endblock %}
+{% block title %}Selling units / {{ product.name }}{% endblock %}
 {% block content %}<div class="jims-form-page space-y-5">
 <a class="jims-btn jims-btn-secondary" href="{% url 'inventory:export_records' 'packaging' %}">Export packaging catalog</a>
-<h1 class="jims-page-title">Optional packaging / {{ product.name }}</h1>
+<div class="flex flex-wrap items-center justify-between gap-3">
+  <h1 class="jims-page-title">Selling units / {{ product.name }}</h1>
+  <a href="{% url 'product-update' product.pk %}" class="jims-btn jims-btn-secondary">Back to Edit Product</a>
+</div>
 <p>Base unit: {{ product.get_measure_unit_display }}. Stock: {{ base_quantity|quantity_display }}. Packaging {% if product.packaging_enabled %}enabled{% else %}disabled{% endif %}. Configuration version {{ product.packaging_version }}.</p>
 <p>Existing quantities are base units. Activation maps counted physical pieces to the exact existing balance and value; it never multiplies stock. Resolve draft purchases, carts and open sales documents first.</p>
 <a class="jims-btn jims-btn-secondary" href="{% url 'inventory:commercial_purchase_import' %}">Import commercial purchase draft</a>

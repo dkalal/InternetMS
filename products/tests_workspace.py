@@ -222,3 +222,25 @@ class ProductWorkspaceTests(TestCase):
         UserAccessProfile.objects.create(user=staff, tenant=self.org, role=UserAccessProfile.Role.TENANT_STAFF)
         self.client.force_login(staff)
         self.assertEqual(self.client.post(reverse('custom-field-inline-create'), {'target_model': 'product'}).status_code, 403)
+
+    def test_create_catalog_product_with_independent_second_selling_unit(self):
+        box = UnitOfMeasure.objects.create(tenant=self.org, organization=self.org, name='Box')
+        rows = [self.row(sell_in_two_units=True, second_unit=str(box.pk),
+                         units_per_second_unit='305', second_unit_price='5000')]
+        response = self.post(rows)
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertTrue(self.post(rows).json()['replayed'])
+        product = Product.objects.unscoped().get(tenant=self.org)
+        self.assertTrue(product.packaging_enabled)
+        package = product.packaging_definitions.get()
+        self.assertEqual((package.unit_id, package.factor, package.standard_price), (box.pk, 305, 5000))
+        self.assertEqual(product.quantity, 0)
+        self.assertFalse(StockMovement.objects.unscoped().filter(tenant=self.org).exists())
+
+    def test_invalid_second_unit_price_rejects_the_batch(self):
+        box = UnitOfMeasure.objects.create(tenant=self.org, organization=self.org, name='Box')
+        response = self.post([self.row(), self.row('r2', sell_in_two_units=True, second_unit=str(box.pk),
+                                                  units_per_second_unit='305', second_unit_price='3050')])
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('second_unit_price', response.json()['errors']['r2'])
+        self.assertFalse(Product.objects.unscoped().filter(tenant=self.org).exists())

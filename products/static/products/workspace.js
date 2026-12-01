@@ -7,8 +7,10 @@ let dirty=false,saving=false,serial=0,selected=null;
 const rows=()=>[...body.querySelectorAll('.product-entry')];
 const controls=row=>[...row.querySelectorAll('[data-field]'),...row.nextElementSibling.querySelectorAll('[data-field]')];
 const value=c=>c.type==='checkbox'?c.checked:c.value;
-const values=row=>Object.fromEntries(controls(row).filter(c=>c.type!=='file').map(c=>[c.dataset.field,value(c)]));
-function meaningful(row){return controls(row).some(c=>c.type==='file'?c.files.length:JSON.stringify(value(c))!==c.dataset.initial);}
+const activeControls = row => controls(row).filter(control =>
+  !control.closest('[data-second-unit-fields][hidden]'));
+const values=row=>Object.fromEntries(activeControls(row).filter(c=>c.type!=='file').map(c=>[c.dataset.field,value(c)]));
+function meaningful(row){return activeControls(row).some(c=>c.type==='file'?c.files.length:JSON.stringify(value(c))!==c.dataset.initial);}
 function update(){const count=rows().filter(meaningful).length;document.querySelector('#product-count').textContent=`${count} products entered · ${dirty?'Unsaved':'Ready'}`;document.querySelector('#create-products').textContent=`Create ${count} product${count===1?'':'s'}`;rows().forEach((r,i)=>{r.querySelector('.row-number').textContent=i+1;controls(r).forEach(c=>c.setAttribute('aria-label',`Row ${i+1}: ${c.dataset.field.replaceAll('_',' ')}`));});}
 function add(){if(rows().length>=200)throw Error('Maximum 200 rows.');const fragment=template.content.cloneNode(true),row=fragment.querySelector('.product-entry');row.dataset.id='r'+(++serial);
 const ids = new Map();
@@ -29,6 +31,11 @@ function applyUnits(row){const fields=controls(row),category=fields.find(c=>c.da
 for(let i=0;i<5;i++)add();
 document.querySelector('#add-product-row').onclick=()=>{try{add();}catch(e){alert(e.message);}};
 body.addEventListener('focusin',e=>{if(e.target.dataset.field && e.target.closest('.product-entry'))selected=e.target;});
+body.addEventListener('change', event => {
+  if (event.target.dataset.field !== 'sell_in_two_units') return;
+  const section = event.target.closest('.product-detail-row').querySelector('[data-second-unit-fields]');
+  section.hidden = !event.target.checked;
+});
 body.addEventListener('input',e=>{dirty=true;update();});
 body.addEventListener('change',e=>{const row=e.target.closest('.product-entry');if(!row)return;dirty=true;if(e.target.dataset.field==='catalog_category')applyUnits(row);if(e.target.type==='file'){release(row);const image=row.querySelector('img');image.hidden=!e.target.files.length;if(!image.hidden){image.dataset.url=URL.createObjectURL(e.target.files[0]);image.src=image.dataset.url;}}update();});
 body.addEventListener('click',e=>{const row=e.target.closest('.product-entry');if(!row)return;if(e.target.closest('[data-remove-row]')){release(row);row.nextElementSibling.remove();row.remove();dirty=true;update();}if(e.target.closest('[data-details]')){const panel=row.nextElementSibling;panel.hidden=!panel.hidden;e.target.setAttribute('aria-expanded',String(!panel.hidden));}if(e.target.closest('[data-remove-image]')){row.querySelector('input[type=file]').value='';release(row);row.querySelector('img').hidden=true;dirty=true;update();}});
