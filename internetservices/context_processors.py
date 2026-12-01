@@ -1,3 +1,6 @@
+from django.conf import settings
+
+
 # context processor to add global settings to all templates
 
 def global_settings(request):
@@ -5,6 +8,7 @@ def global_settings(request):
     Context processor to add global settings to all templates.
     """
     return {
+        'SHOWCASE_MODE': settings.SHOWCASE_MODE,
         'SITE_NAME': 'JS Technology',
         'SITE_DESCRIPTION': 'JS Technology is a leading provider of internet services in Tanzania.',
         'SITE_KEYWORDS': 'internet, technology, services, Tanzania',

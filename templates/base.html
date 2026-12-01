@@ -44,7 +44,7 @@
                         </button>
                         <div class="min-w-0">
                             <div class="truncate text-sm font-semibold text-slate-900">{{ ACTIVE_ORGANIZATION.name|default:"JS Business Management" }}</div>
-                            <div class="hidden truncate text-xs text-slate-500 sm:block">{% if SUPPORT_ACCESS %}<span class="font-bold text-amber-700">SUPPORT MODE · audited</span>{% else %}Operational workspace{% endif %}</div>
+                            <div class="hidden truncate text-xs text-slate-500 sm:block">{% if SUPPORT_ACCESS %}<span class="font-bold text-amber-700">SUPPORT MODE · audited</span>{% elif SHOWCASE_MODE %}Local demo · Fictional data{% else %}Operational workspace{% endif %}</div>
                         </div>
                     </div>
                     <div class="flex items-center gap-2">
@@ -80,7 +80,7 @@
                 <footer class="shrink-0 border-t border-slate-200 bg-white px-4 py-4 text-xs text-slate-500 sm:px-6 lg:px-8">
                     <div class="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
                         <span>&copy; 2026 JS Business Management System</span>
-                        <span><a href="https://wa.me/+255710647710" class="text-slate-600 underline" target="_blank" rel="noopener noreferrer">Contact Support</a></span>
+                        {% if not SHOWCASE_MODE %}<span><a href="https://wa.me/+255710647710" class="text-slate-600 underline" target="_blank" rel="noopener noreferrer">Contact Support</a></span>{% endif %}
                         <span>Secure operations for business management</span>
                     </div>
                 </footer>
@@ -90,7 +90,7 @@
         <footer class="border-t border-slate-200 bg-white">
             <div class="mx-auto flex max-w-7xl flex-col gap-1 px-4 py-5 text-xs text-slate-500 sm:flex-row sm:items-center sm:justify-between sm:px-6 lg:px-8">
                 <span>&copy; 2026 JS Business Management System</span>
-                <span><a href="https://wa.me/+255710647710" class="text-slate-600 underline" target="_blank" rel="noopener noreferrer">Contact Support</a></span>
+                {% if not SHOWCASE_MODE %}<span><a href="https://wa.me/+255710647710" class="text-slate-600 underline" target="_blank" rel="noopener noreferrer">Contact Support</a></span>{% endif %}
                 <span>Secure operations for business management</span>
             </div>
         </footer>

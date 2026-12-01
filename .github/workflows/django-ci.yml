@@ -70,6 +70,10 @@ jobs:
         run: python manage.py makemigrations --check --dry-run
       - name: Validate fresh PostgreSQL migration path
         run: python manage.py migrate --noinput
+      - name: Verify the isolated local showcase
+        run: |
+          python manage.py migrate --noinput --settings=internetservices.showcase_settings
+          python manage.py seed_showcase --settings=internetservices.showcase_settings > /dev/null
       - name: Focused inventory and receipt regressions
         run: python manage.py test inventory.tests_cart_workspace inventory.tests_cart_lifecycle inventory.tests_cart_checkout inventory.tests_cart_line_merge inventory.tests_financial_controls inventory.tests_walk_in_identity billing.tests_receipt_totals --keepdb --noinput
       - name: Full Django suite
