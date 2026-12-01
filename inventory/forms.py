@@ -1,10 +1,12 @@
 from decimal import Decimal
+from types import SimpleNamespace
 
 from django import forms
+from django.db.models import Sum
 from django.forms import BaseInlineFormSet, inlineformset_factory
 
 from customers.models import Customer
-from internetservices.tailwind import apply_tailwind
+from internetservices.tailwind import INPUT_CLASSES, CompactDecimalInput, apply_tailwind
 from products.models import Product, ProductCategory, UnitOfMeasure
 from users.permissions import (
     PermissionCode,
@@ -642,17 +644,19 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
                 args = (expand_fields(args[0], 'container_payload'), *args[1:])
             elif 'data' in kwargs:
                 kwargs['data'] = expand_fields(kwargs['data'], 'container_payload')
-        except ValidationError as exc:
+        except forms.ValidationError as exc:
             self.transport_error = str(exc)
         self.sale_pricing_category = sale_pricing_category
         self.cart = cart
         self.membership = membership
         super().__init__(*args, organization=organization, **kwargs)
         self.fields['product'].queryset = Product.objects.filter(tenant=organization, is_active=True).order_by('name')
-        product_id = self.data.get('product') if self.is_bound else (
-            self.instance.product_id or self.initial.get('product')
-        )
-        if product_id and str(product_id).isascii() and str(product_id).isdecimal() and len(str(product_id)) <= 18:
+        product_id = str((self.data.get('product') if self.is_bound else self.initial.get('product')) or '')
+        self.selected_product = None
+        if product_id.isascii() and product_id.isdecimal() and len(product_id) <= 18:
+            self.selected_product = self.fields['product'].queryset.select_related(
+                'sales_unit', 'inventory_balance',
+            ).filter(pk=product_id).first()
             self.fields['serial_units'].queryset = StockUnit.objects.filter(
                 tenant=organization, product_id=product_id, status=StockUnit.Status.AVAILABLE
             ).order_by('serial_number')
@@ -661,26 +665,50 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
                 str(value) for value in self.instance.serial_selections.values_list('stock_unit_id', flat=True)
             ]
         self.container_fields = []
-        self.selected_packaging_product = self.fields['product'].queryset.filter(pk=product_id).first() if product_id and str(product_id).isdecimal() and len(str(product_id)) <= 18 else None
+        self.piece_factors = {'': '1'}
+        self.suggested_pieces = False
+        self.fields['quantity'].label = 'New total quantity' if self.instance.pk else 'Quantity to add'
+        self.fields['discount_amount'].label = 'Item discount (TZS)'
         self.fields['sale_packaging'].choices = [('', 'Base unit')]
-        if self.selected_packaging_product and self.selected_packaging_product.packaging_enabled:
+        if self.selected_product and self.selected_product.packaging_enabled:
+            from .packaging_sales import eligible_containers
             from .packaging_receipts import packaging_options
-            from .models import StockContainer
-            product = self.selected_packaging_product
-            self.fields['sale_packaging'].choices = [('', product.get_measure_unit_display())] + [
-                (str(option['id']), option['label']) for option in packaging_options(product)]
-            self.fields['sale_configuration'].initial = self.instance.packaging_version or product.packaging_version
-            self.fields['sale_packaging'].initial = str(self.instance.packaging_id or self.initial.get('sale_packaging') or '')
+
+            product = self.selected_product
+            options = packaging_options(product)
+            self.piece_factors.update({str(option['id']): option['factor'] for option in options})
+            choices = [('', product.get_measure_unit_display())]
+            choices.extend((str(option['id']), option['label']) for option in options)
+            saved_package = self.instance.packaging_id if self.instance.product_id == product.pk else None
+            if saved_package and str(saved_package) not in self.piece_factors:
+                choices.append((str(saved_package), f'{self.instance.selected_unit_snapshot} (unavailable)'))
+            self.fields['sale_packaging'].choices = choices
+            self.fields['sale_configuration'].initial = product.packaging_version
+            self.fields['sale_packaging'].initial = str(saved_package or self.initial.get('sale_packaging') or '')
             saved = dict(self.instance.container_selections.values_list('container_id', 'base_quantity')) if self.instance.pk else {}
-            containers = StockContainer.objects.filter(tenant=organization, organization=organization, product=product,
-                remaining_quantity__gt=0).order_by('received_at', 'pk')[:2000]
-            for container in containers:
+            base_line = SimpleNamespace(product_id=product.pk, packaging_id=None)
+            self.piece_usage = self._piece_usage(product)
+            containers = eligible_containers(organization=organization, line=base_line)
+            self.container_ids = []
+            # Keep eligible saved pieces visible even if stock received later
+            # has moved them outside the default review window.
+            saved_containers = list(containers.filter(pk__in=saved))
+            first_containers = containers.exclude(pk__in=saved)[:2000 - len(saved_containers)]
+            for container in [*saved_containers, *first_containers]:
+                self.container_ids.append(container.pk)
                 name = f'container_{container.pk}'
+                available = max(Decimal('0'), container.remaining_quantity - self.piece_usage.get(container.pk, 0))
                 self.fields[name] = forms.DecimalField(required=False, decimal_places=0, min_value=0,
-                    max_value=container.remaining_quantity, initial=saved.get(container.pk, 0),
-                    label=f'{container.label} / {container.get_state_display()} / {container.remaining_quantity:g} {product.get_measure_unit_display()}')
+                    max_value=available, initial=saved.get(container.pk),
+                    widget=CompactDecimalInput(attrs={'class': INPUT_CLASSES, 'inputmode': 'numeric',
+                                                      'data-piece-quantity': ''}),
+                    error_messages={'max_value': f'This piece has {available:.0f} available for this action.'},
+                    label=f'{container.label} · {container.get_state_display()} · {available:.0f} {product.get_measure_unit_display()} available')
                 self.container_fields.append(self[name])
-            self.fields['quantity'].widget.attrs.update({'step': '1', 'min': '1'})
+            self.fields['quantity'].widget.attrs.update({'step': '1', 'min': '1', 'inputmode': 'numeric'})
+            self.fields['quantity'].help_text = (
+                'Enter the quantity in the selected selling unit. Physical pieces are entered in the base unit.'
+            )
         else:
             self.fields['sale_packaging'].widget = forms.HiddenInput()
         self.serials_in_cart = set(CartSerialSelection.objects.filter(
@@ -694,6 +722,45 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
         self.fields['discount_amount'].disabled = not can_discount
         if not can_discount:
             self.fields['discount_amount'].help_text = 'Administrator controlled.'
+
+    def _piece_usage(self, product):
+        from .models import ProvisionalContainerAllocation
+
+        if not self.cart or not self.cart.pk:
+            return {}
+        usage = ProvisionalContainerAllocation.objects.filter(
+            tenant=self.organization, cart_line__cart=self.cart, cart_line__product=product,
+        ).exclude(cart_line_id=self.instance.pk)
+        return {pk: total for pk, total in usage.values_list('container_id').annotate(total=Sum('base_quantity'))}
+
+    def suggest_physical_pieces(self):
+        from .packaging_sales import sale_snapshot, suggest
+
+        if self.transport_error:
+            return
+        product = self.selected_product
+        if not product or not product.packaging_enabled:
+            self.add_error(None, 'Choose a product that uses physical pieces.')
+            return
+        try:
+            quantity = self.fields['quantity'].clean(self['quantity'].value())
+            snapshot = sale_snapshot(organization=self.organization, product=product,
+                packaging_id=self['sale_packaging'].value(), quantity=quantity,
+                version=self['sale_configuration'].value())
+            package = snapshot['packaging']
+            candidate = SimpleNamespace(product_id=product.pk, packaging_id=package.pk if package else None,
+                                        **snapshot)
+            proposal = suggest(organization=self.organization, line=candidate, used=self.piece_usage,
+                               container_ids=self.container_ids)
+        except forms.ValidationError as exc:
+            self.add_error(None, exc)
+            return
+        self.data = self.data.copy()
+        for field in self.container_fields:
+            self.data.pop(field.name, None)
+        for pk, amount in proposal:
+            self.data[f'container_{pk}'] = format(amount, '.0f')
+        self.suggested_pieces = True
 
     def clean_product(self):
         raw_id = str(self.data.get('product', ''))
@@ -730,17 +797,13 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
                 base_quantity = values['base_quantity']
                 others = self.cart.lines.filter(product=product).exclude(pk=self.instance.pk) if self.cart and self.cart.pk else []
                 self.aggregate_base_quantity = base_quantity + sum((line.base_quantity or line.quantity for line in others), Decimal('0'))
-                used = {}
-                for line in others:
-                    if not self.instance.pk and line.packaging_id == self.instance.packaging_id:
-                        continue
-                    for pk, amount in line.container_selections.values_list('container_id', 'base_quantity'):
-                        used[pk] = used.get(pk, Decimal('0')) + amount
                 self.selected_containers = [(int(name[10:]), cleaned[name]) for name in self.fields
                     if name.startswith('container_') and cleaned.get(name)]
                 validate_selection(organization=self.organization, line=self.instance,
-                    selections=self.selected_containers, used=used)
-            except (ValidationError, ValueError) as exc:
+                    selections=self.selected_containers, used=self.piece_usage)
+            except forms.ValidationError as exc:
+                self.add_error(None, exc)
+            except ValueError as exc:
                 self.add_error(None, str(exc))
         if quantity <= 0:
             self.add_error(
@@ -777,6 +840,8 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
                 sale_pricing_category=self.cart.sale_pricing_category,
                 packaging=package, aggregate_base_quantity=self.aggregate_base_quantity,
             )
+            if product.packaging_enabled and discount > quantity * unit_price:
+                self.add_error('discount_amount', 'Discount cannot exceed the effective sale price.')
             from products.pricing import BelowCostError, validate_net_unit_price
             try:
                 validate_net_unit_price(

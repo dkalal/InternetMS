@@ -20,7 +20,7 @@
 
   {% if doc_type == 'invoice' %}
   <div class="flex gap-3 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950">
-    <svg viewBox="0 0 20 20" fill="currentColor" class="mt-0.5 h-5 w-5 shrink-0 text-amber-600" aria-hidden="true"><path fill-rule="evenodd" d="M8.485 3.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.88c.673 1.166-.17 2.625-1.515 2.625H3.72c-1.345 0-2.188-1.459-1.515-2.625l6.28-10.88ZM10 6.25a.75.75 0 0 1 .75.75v3.25a.75.75 0 0 1-1.5 0V7a.75.75 0 0 1 .75-.75Zm0 7.5a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd"/></svg>
+    {% include "components/icons/triangle-alert.html" with icon_class="mt-0.5 h-5 w-5 shrink-0 text-amber-600" only %}
     <div><div class="font-semibold">Recurring Internet packages must use Renew.</div>
     <details class="mt-1"><summary class="cursor-pointer text-xs font-semibold">Details</summary><p class="mt-1 leading-5">If the customer already has an active package subscription, open the customer account and use <strong>Renew</strong>. That workflow records exact coverage dates and prevents duplicate monthly charges. Use New invoice for products, installation, and genuine one-time or non-subscription charges.</p></details></div>
   </div>

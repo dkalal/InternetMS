@@ -696,7 +696,7 @@ class CartService:
             data.update(product=str(product.pk), quantity=str(quantity), discount_amount=str(line.discount_amount),
                         sale_packaging=str(line.packaging_id or ''), sale_configuration=str(line.packaging_version))
             for pk, amount in suggest(organization=organization, line=line, used=used):
-                data[f'container_{pk}'] = str(amount)
+                data[f'container_{pk}'] = format(amount.normalize(), 'f')
             cls.save_line(organization=organization, cart_id=cart.pk, line_id=line.pk, data=data, actor=actor, membership=membership)
             return cart
         line = cart.lines.select_for_update().filter(tenant=organization, product=product).first()
@@ -764,7 +764,10 @@ class CartService:
             if product.packaging_enabled:
                 for container_id, amount in line.container_selections.values_list('container_id', 'base_quantity'):
                     name = f'container_{container_id}'
-                    merged[name] = str(Decimal(merged.get(name) or '0') + amount)
+                    # Stored allocations have six decimal places. The cart
+                    # form expects whole-unit input without that storage scale.
+                    total = Decimal(merged.get(name) or '0') + amount
+                    merged[name] = format(total.normalize(), 'f')
             merged['discount_amount'] = str(line.discount_amount + incoming.cleaned_data['discount_amount'])
             merged.setlist('serial_units', [str(pk) for pk in saved_ids] + [str(unit.pk) for unit in selected])
             incoming = CartLineForm(merged, instance=line, organization=organization, cart=cart,

@@ -190,9 +190,12 @@
 
       function placeTrackingPanel() {
         if (!selectedLine) return;
-        var host = window.matchMedia('(max-width: 1399px)').matches
-          ? selectedLine.querySelector('[data-mobile-tracking-host]') : workspaceColumns;
-        if (trackingPanel.parentNode !== host) host.appendChild(trackingPanel);
+        var useAside = getComputedStyle(workspaceColumns).getPropertyValue('--purchase-tracking-aside').trim() === '1';
+        var host = useAside ? workspaceColumns : selectedLine.querySelector('[data-inline-tracking-host]');
+        if (trackingPanel.parentNode === host) return;
+        var focused = document.activeElement;
+        host.appendChild(trackingPanel);
+        if (trackingPanel.contains(focused)) focused.focus({ preventScroll: true });
       }
 
       function openLineDetails(line) {
@@ -443,8 +446,7 @@
           (number(quantity.value) * (option ? number(option.factor) : 1)) + ' ' + meta.base_unit : '';
         if (unitCost) unitCost.setAttribute('aria-label', 'Cost per ' + (option ? option.label : (meta ? meta.base_unit : 'unit')));
         var priceHint = line.querySelector("[data-buying-price-hint]");
-        if (priceHint) priceHint.textContent = meta && meta.buying_price != null
-          ? 'Buying: TZS ' + formatPurchaseCost(meta.buying_price) + ' / ' + meta.base_unit + ' ' : '';
+        if (priceHint) priceHint.textContent = purchaseBuyingHint(meta);
         var sellingHint = line.querySelector("[data-selling-price-hint]");
         if (sellingHint) sellingHint.textContent = meta && meta.selling_price != null
           ? 'per ' + (meta.base_unit || 'unit') : '';
@@ -474,8 +476,8 @@
         var detail = line.querySelector('[data-open-line-details]');
         if (detail) {
           detail.textContent = meta && meta.serialized ? 'Serials ' + count + '/' + needed :
-            meta && meta.expiry ? (expiry && expiry.value ? 'Expiry set' : 'Expiry required') : batch && batch.value ? 'Batch set' : '—';
-          detail.setAttribute('aria-label', 'Tracking details for line ' + (activeLines().indexOf(line) + 1) + ': ' + (detail.textContent === '—' ? 'Add batch reference' : detail.textContent));
+            meta && meta.expiry ? (expiry && expiry.value ? 'Expiry set' : 'Expiry required') : batch && batch.value ? 'Batch set' : 'Add details';
+          detail.setAttribute('aria-label', 'Tracking details for line ' + (activeLines().indexOf(line) + 1) + ': ' + detail.textContent);
           if (line.dataset.lineInvalid === 'true') {
             var hiddenError = line.querySelector('[data-line-tracking] [role="alert"], [data-line-serials] [role="alert"], [data-line-expiry] [role="alert"]') ||
               (selectedLine === line ? trackingFields.querySelector('[role="alert"]') : null);
@@ -509,6 +511,17 @@
 
       function formatPurchaseCost(value) {
         return String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
+      }
+
+      function purchaseBuyingHint(meta) {
+        if (!meta || meta.buying_price == null) return '';
+        var hint = 'Buying: TZS ' + formatPurchaseCost(meta.buying_price) + ' / ' + meta.base_unit;
+        ((meta.packaging_enabled && meta.packaging_options) || []).forEach(function (option) {
+          if (option.estimated_buying_cost != null) {
+            hint += ' · Estimated: TZS ' + formatPurchaseCost(option.estimated_buying_cost) + ' / ' + option.label;
+          }
+        });
+        return hint;
       }
 
       function applyBuyingPrice(line) {
@@ -596,9 +609,8 @@
         if (trackingError) openLineDetails(firstInvalid);
         firstInvalid.scrollIntoView({ block: 'center' });
       }
-      window.addEventListener('resize', function () {
-        placeTrackingPanel();
-      });
+      if (window.ResizeObserver) new ResizeObserver(placeTrackingPanel).observe(workspaceColumns);
+      else window.addEventListener('resize', placeTrackingPanel);
       if (addButton && totalForms && template) {
         addButton.addEventListener("click", function () {
           var line = appendLine(null);

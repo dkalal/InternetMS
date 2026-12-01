@@ -486,9 +486,23 @@ body.jims-auth-shell {
   body.jims-sidebar-collapsed .jims-sidebar-inner > div:first-child { justify-content: center; padding-left: .5rem; padding-right: .5rem; }
   body.jims-sidebar-collapsed .jims-sidebar-inner > div:first-child a > span:last-child,
   body.jims-sidebar-collapsed .jims-sidebar-label,
-  body.jims-sidebar-collapsed .jims-sidebar-link > span,
+  body.jims-sidebar-collapsed .jims-sidebar-link > span:not(.jims-sidebar-link-label),
   body.jims-sidebar-collapsed .jims-sidebar-chevron,
   body.jims-sidebar-collapsed .jims-sidebar-management > div { display: none; }
+  body.jims-sidebar-collapsed .jims-sidebar-link-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  [data-sidebar-collapse][aria-expanded="false"] svg {
+    transform: rotate(180deg);
+  }
+
   body.jims-sidebar-collapsed .jims-sidebar-section { padding-left: .5rem; padding-right: .5rem; }
   body.jims-sidebar-collapsed .jims-sidebar-link { justify-content: center; padding-left: .5rem; padding-right: .5rem; }
 }
@@ -1855,7 +1869,6 @@ a.jims-kpi:hover {
   width: 1.125rem;
   height: 1.125rem;
   flex: none;
-  fill: currentColor;
   opacity: 0.72;
 }
 
@@ -2392,8 +2405,10 @@ a.jims-kpi:hover {
   .jims-line-item-grid { grid-template-columns: 2.5rem minmax(0, 1fr); }
   .jims-line-item-grid > :not(:first-child):not(:nth-child(2)) { grid-column: 2; }
 }
-.jims-document-list .jims-list-results { flex: none !important; }
-.jims-document-list .js-table-wrap { max-height: none; overflow-y: visible; }
+.jims-document-table-scroll { min-width: 0; max-width: 100%; overflow-x: auto; }
+.jims-document-table-scroll > table { width: 100%; min-width: 48rem; }
+.jims-document-table-scroll:focus-visible { outline: 2px solid var(--jims-brand-600); outline-offset: -2px; }
+.jims-document-list [aria-label="Active filters"] a { min-width: 0; overflow-wrap: anywhere; }
 .jims-document-builder .jims-form-actions { position: static; }
 
 .jims-inside-caption { position: relative; min-width: 0; }

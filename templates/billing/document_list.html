@@ -3,11 +3,10 @@
 {% load listing_tags %}
 
 {% block title %}{{ doc_type_display }}{% endblock %}
-{% block body_class %}jims-list-shell{% endblock %}
 {% block topbar_new_invoice %}{% if doc_type != "invoice" %}{{ block.super }}{% endif %}{% endblock %}
 
 {% block content %}
-<div class="jims-list-page jims-document-list space-y-4">
+<div class="jims-document-list space-y-4">
   <header class="jims-page-header">
     <div>
       <p class="jims-page-eyebrow">Billing operations</p>
@@ -126,11 +125,7 @@
   </section>
 
   <div class="jims-list-results overflow-hidden rounded-xl border border-slate-200 bg-white shadow-sm">
-    <div class="border-b border-slate-200 px-4 py-3 text-sm text-slate-600">
-      Showing <span class="font-semibold text-slate-900">{{ start_index }}</span>-<span class="font-semibold text-slate-900">{{ end_index }}</span>
-      of <span class="font-semibold text-slate-900">{{ result_count }}</span> {{ doc_type_display|lower }}
-    </div>
-    <div class="js-table-wrap">
+    <div class="jims-document-table-scroll" tabindex="0" role="region" aria-label="{{ doc_type_display }} results">
       <table class="min-w-full divide-y divide-slate-200">
         <thead class="bg-slate-50">
           <tr>
@@ -202,8 +197,7 @@
         </tbody>
       </table>
     </div>
+    {% include "components/list_pagination.html" %}
   </div>
-
-  {% include "components/list_pagination.html" %}
 </div>
 {% endblock %}

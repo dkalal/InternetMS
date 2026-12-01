@@ -8,7 +8,7 @@
         </span>
         <span class="flex items-center gap-3">
             <span class="hidden text-xs text-slate-500 sm:inline">{% if not form.has_required_custom_fields %}Optional{% endif %}</span>
-            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" class="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true"><path d="m5 7.5 5 5 5-5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            {% include "components/icons/chevron-down.html" with icon_class="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" only %}
         </span>
     </summary>
 

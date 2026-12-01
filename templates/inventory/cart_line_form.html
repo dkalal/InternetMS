@@ -1,19 +1,17 @@
-{% extends 'base.html' %}{% load static %}
+{% extends 'base.html' %}{% load static number_display %}
 {% block title %}{{ title }}{% endblock %}
 {% block content %}
 {% include "inventory/includes/module_nav.html" %}
 <div class="jims-form-page jims-form-page--compact space-y-5">
   <header class="jims-page-header">
     <div>
-      <p class="jims-page-eyebrow">{% if cart.pk %}Cart #{{ cart.pk }}{% else %}New sale{% endif %}</p>
+      <p class="jims-page-eyebrow">{% if cart.pk %}Draft sale #{{ cart.pk }}{% else %}New sale{% endif %}</p>
       <h1 class="jims-page-title">{{ title }}</h1>
-      <p class="jims-page-subtitle">Availability is checked now for guidance and revalidated at full payment.</p>
-      {% if not line %}<p class="mt-2 text-sm text-slate-600">Adding an existing product increases its quantity on the same line. Choose additional serials only; use Edit to replace selections.</p>{% endif %}
     </div>
     <a href="{% if cart.pk %}{% url 'inventory:cart_detail' cart.pk %}{% else %}{% url 'inventory:cart_workspace' workspace_token %}{% endif %}" class="jims-btn jims-btn-secondary">Back to sale</a>
   </header>
 
-  <form method="post" class="jims-form-section" data-submit-lock data-cart-line-form data-packaging-transport="cart">
+  <form method="post" class="jims-form-section" data-submit-lock data-cart-line-form data-packaging-transport="cart"{% if selected_product.packaging_enabled %} data-piece-review{% endif %}>
     {% csrf_token %}
     {% if workspace_token %}<input type="hidden" name="workspace_action" value="line">{% endif %}
     {% if form.non_field_errors %}
@@ -21,35 +19,70 @@
     {% endif %}
     <div class="jims-form-section-body space-y-5">
       <section class="space-y-4" aria-labelledby="item-details-title">
-        <div>
-          <p class="text-xs font-semibold uppercase tracking-wide text-brand-700">Line item</p>
-          <h2 id="item-details-title" class="mt-1 text-base font-semibold text-slate-950">Product and quantity</h2>
-        </div>
-        {% include "components/form_field.html" with field=form.product %}
-        {% if form.selected_packaging_product.packaging_enabled %}
+        {% if selected_product.packaging_enabled %}
+          <div class="flex flex-wrap items-start justify-between gap-3 border-b border-slate-200 pb-4">
+            <div class="min-w-0">
+              <h2 id="item-details-title" class="break-words text-lg font-semibold text-slate-950">{{ selected_product.name }}</h2>
+              {% if selected_product.sku %}<p class="mt-1 text-sm text-slate-500">{{ selected_product.sku }}</p>{% endif %}
+            </div>
+            <p class="rounded-lg bg-slate-100 px-3 py-2 text-sm font-medium text-slate-700">{{ selected_product.available_stock|quantity_display }} {{ selected_product.get_measure_unit_display }} in stock</p>
+          </div>
+          {{ form.product.as_hidden }}
+          {% if form.product.errors %}<div class="text-sm text-rose-700" role="alert">{{ form.product.errors }}</div>{% endif %}
           {{ form.sale_configuration }}
-          {% include "components/form_field.html" with field=form.sale_packaging %}
-          <p class="text-sm text-slate-600">Selections reserve no stock. Cut or dispatch only after successful full payment. A full package requires an intact sealed container.</p>
-          <fieldset class="space-y-3"><legend class="font-semibold">Physical pieces / quantity in base units</legend>
-            {% for field in form.container_fields %}{% include "components/form_field.html" with field=field %}{% empty %}<p>No physical stock is available.</p>{% endfor %}
+          {% if form.sale_configuration.errors %}<div class="text-sm text-rose-700" role="alert">{{ form.sale_configuration.errors }}</div>{% endif %}
+          {% if line %}
+            <p class="text-sm text-slate-600">Enter the full quantity you want on this line. Currently saved <strong>{{ saved_quantity|quantity_display }} {{ saved_unit }}</strong>.</p>
+          {% elif existing_lines %}
+            <div class="rounded-lg bg-brand-50 p-3 text-sm text-brand-900">
+              <p>Enter the extra quantity to add. To set a new total, edit the matching line.</p>
+              <ul class="mt-2 space-y-1">
+                {% for existing in existing_lines %}
+                  <li><a class="inline-flex min-h-8 items-center gap-1 font-medium underline underline-offset-2" href="{% url 'inventory:cart_line_edit' cart.pk existing.pk %}">Edit quantity · {{ existing.quantity|quantity_display }} {{ existing.selected_unit_snapshot|default:selected_product.get_measure_unit_display }}</a></li>
+                {% endfor %}
+              </ul>
+            </div>
+          {% endif %}
+          <div class="grid gap-4 sm:grid-cols-3">
+            {% include "components/form_field.html" with field=form.sale_packaging %}
+            {% include "components/form_field.html" with field=form.quantity %}
+            {% include "components/form_field.html" with field=form.discount_amount %}
+          </div>
+          <fieldset class="min-w-0 space-y-3 rounded-xl border border-slate-200 p-4">
+            <legend class="px-1 text-sm font-semibold text-slate-950">Physical pieces</legend>
+            <p class="text-sm text-slate-600">Enter each piece in {{ selected_product.get_measure_unit_display }}. A full package needs one intact sealed piece.</p>
+            {% if form.suggested_pieces %}<p class="rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-900" role="status">Review the suggested pieces, then save when ready.</p>{% endif %}
+            <p class="text-sm font-medium tabular-nums text-slate-800" data-piece-progress role="status" hidden></p>
+            {{ form.piece_factors|json_script:"cart-piece-factors" }}
+            <div class="max-h-80 space-y-3 overflow-y-auto pr-2 sm:grid sm:grid-cols-2 sm:gap-3 sm:space-y-0">
+              {% for field in form.container_fields %}
+                <div class="min-w-0 rounded-lg bg-slate-50 p-3">{% include "components/form_field.html" with field=field %}</div>
+              {% empty %}
+                <p class="text-sm text-slate-600">No eligible physical pieces are available.</p>
+              {% endfor %}
+            </div>
           </fieldset>
+          <p class="text-xs text-slate-600">Draft selections reserve no stock. Cut or dispatch only after full payment succeeds.</p>
+        {% else %}
+          <h2 id="item-details-title" class="text-base font-semibold text-slate-950">Product and quantity</h2>
+          {% include "components/form_field.html" with field=form.product %}
+          <div class="grid gap-4 sm:grid-cols-2">
+            {% include "components/form_field.html" with field=form.quantity %}
+            {% include "components/form_field.html" with field=form.discount_amount %}
+          </div>
         {% endif %}
-        <div class="grid gap-4 sm:grid-cols-2">
-          {% include "components/form_field.html" with field=form.quantity %}
-          {% include "components/form_field.html" with field=form.discount_amount %}
-        </div>
 
         {% if selected_product and selected_product.is_serialized %}
           <div class="jims-serial-picker" data-serial-picker data-serial-product="{{ selected_product.pk }}" aria-labelledby="serial-picker-title">
             <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h3 id="serial-picker-title" class="text-sm font-semibold text-slate-950">Serial units</h3>
-                <p class="mt-1 text-xs leading-5 text-slate-500">Choose one available serial for every unit entered above.</p>
+                <p class="mt-1 text-xs leading-5 text-slate-500">{% if line %}Choose one available serial for every unit in the new total.{% else %}Choose one unused serial for each unit you are adding.{% endif %}</p>
               </div>
               <span class="jims-serial-count" aria-live="polite"><span data-serial-selected>0</span> selected <span class="text-slate-400">/</span> <span data-serial-required>1</span> required</span>
             </div>
             <div class="jims-serial-search-wrap mt-3">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" class="h-5 w-5" aria-hidden="true"><circle cx="11" cy="11" r="6.5" stroke-width="1.9"/><path d="m16 16 4 4" stroke-linecap="round" stroke-width="1.9"/></svg>
+              {% include "components/icons/search.html" with icon_class="h-5 w-5" only %}
               <label class="sr-only" for="serial-search">Search available serials</label>
               <input id="serial-search" type="search" placeholder="Search serial number…" data-serial-search>
             </div>
@@ -63,7 +96,7 @@
                   <label class="jims-serial-option" data-serial-option>
                     <input class="jims-serial-input" type="checkbox" name="{{ form.serial_units.html_name }}" value="{{ unit.pk }}" {% if unit.pk in form.serials_in_cart %}disabled{% endif %} {% if unit_id in form.serial_units.value %}checked{% endif %}>
                     <span class="min-w-0"><span class="block truncate text-sm font-semibold text-slate-950">{{ unit.serial_number }}</span><span class="block truncate text-xs text-slate-500">{% if unit.pk in form.serials_in_cart %}Already in this cart{% else %}Available{% endif %}{% if unit.batch_reference %} · Batch {{ unit.batch_reference }}{% endif %}{% if unit.expiry_date %} · Expires {{ unit.expiry_date|date:"d M Y" }}{% endif %}</span></span>
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" class="jims-serial-check h-4 w-4" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.5" d="m5 12 4 4L19 6"/></svg>
+                    {% include "components/icons/check.html" with icon_class="jims-serial-check h-4 w-4" only %}
                   </label>
                 {% endwith %}
               {% empty %}
@@ -74,11 +107,13 @@
         {% endif %}
       </section>
 
-      <div class="rounded-lg border border-brand-200 bg-brand-50 p-3 text-xs leading-5 text-brand-900">Draft carts and quotations do not reserve or deduct stock. Serialized products require one currently available serial per unit.</div>
     </div>
     <div class="jims-form-actions">
       <a href="{% if cart.pk %}{% url 'inventory:cart_detail' cart.pk %}{% else %}{% url 'inventory:cart_workspace' workspace_token %}{% endif %}" class="jims-btn jims-btn-secondary">Cancel</a>
-      <button type="submit" class="jims-btn jims-btn-primary" data-loading-label="Saving…">Save item</button>
+      <button type="submit" class="jims-btn jims-btn-primary" data-loading-label="Saving…">{% if line %}Update cart item{% else %}Add to cart{% endif %}</button>
+      {% if selected_product.packaging_enabled and form.container_fields %}
+        <button type="submit" name="suggest_pieces" value="1" formnovalidate class="jims-btn jims-btn-secondary" data-loading-label="Finding pieces…">Suggest pieces</button>
+      {% endif %}
     </div>
   </form>
   {% if line %}

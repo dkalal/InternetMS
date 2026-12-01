@@ -401,12 +401,12 @@
     var sidebarCollapse = document.querySelector("[data-sidebar-collapse]");
     if (sidebarCollapse && navPanel) {
       var sidebarKey = "jims.sidebar.collapsed";
+      var sidebarCollapseLabel = sidebarCollapse.querySelector("[data-sidebar-collapse-label]");
       function setSidebarCollapsed(collapsed) {
         document.body.classList.toggle("jims-sidebar-collapsed", collapsed);
         sidebarCollapse.setAttribute("aria-expanded", String(!collapsed));
         sidebarCollapse.title = collapsed ? "Expand navigation" : "Minimize navigation";
-        var path = sidebarCollapse.querySelector("path");
-        if (path) path.setAttribute("d", collapsed ? "m9 18 6-6-6-6" : "m15 18-6-6 6-6");
+        if (sidebarCollapseLabel) sidebarCollapseLabel.textContent = sidebarCollapse.title;
         navPanel.querySelectorAll(".jims-sidebar-link").forEach(function (link) {
           var label = link.textContent.trim();
           if (label) link.title = collapsed ? label : "";

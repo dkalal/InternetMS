@@ -32,7 +32,6 @@
   .jims-entry-workspace .jims-line-item-header > * { padding: 10px 5px; border-right: 1px solid #e2e8f0; }
   .jims-entry-workspace .jims-line-item-grid { grid-template-columns: 2.5rem minmax(15rem, 1fr) 4.25rem 4.875rem 6.25rem 7rem 5.625rem 5.125rem; }
 }
-@media (max-width: 1199px) { .jims-entry-workspace .purchase-cell { border-right: 0; } }
 /* The sidebar leaves too little room for eight billing columns on tablets. */
 @media (min-width: 1024px) and (max-width: 1279px) {
   .jims-entry-workspace .jims-line-item-header { display: none; }

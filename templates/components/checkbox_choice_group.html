@@ -14,7 +14,7 @@
         {{ choice.tag }}
         <span class="jims-choice-card-copy">{{ choice.choice_label }}</span>
         <span class="jims-choice-check" aria-hidden="true">
-          <svg viewBox="0 0 20 20" fill="none"><path d="m5 10 3 3 7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          {% include "components/icons/check.html" only %}
         </span>
       </label>
     {% empty %}

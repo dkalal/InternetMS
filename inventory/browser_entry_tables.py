@@ -1,12 +1,16 @@
 """Optional browser verification for the catalog-style entry tables."""
 from pathlib import Path
+from datetime import date
 import os
 
 from django.conf import settings
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
 from django.test import override_settings
+from django.urls import reverse
 from playwright.sync_api import expect, sync_playwright
 
+from billing.models import BillingDocument
+from customers.models import Customer
 from inventory import tests_purchase_workspace as fixtures
 
 
@@ -19,6 +23,88 @@ from inventory import tests_purchase_workspace as fixtures
 class EntryTableBrowserChecks(StaticLiveServerTestCase):
     setUp = fixtures.UnifiedPurchaseWorkspaceTests.setUp
     make_product = fixtures.UnifiedPurchaseWorkspaceTests.make_product
+
+    def open_browser(self, playwright):
+        browser = playwright.chromium.launch(channel='msedge', headless=True)
+        context = browser.new_context(viewport={'width': 1440, 'height': 900})
+        context.add_cookies([{'name': settings.SESSION_COOKIE_NAME,
+                              'value': self.client.session.session_key, 'url': self.live_server_url}])
+        tailwind = Path(os.environ.get('ENTRY_TABLE_TAILWIND_PATH') or
+                        settings.BASE_DIR / '.backups/cart-checkout/tailwind.js')
+        if tailwind.is_file():
+            context.route('https://cdn.tailwindcss.com/**', lambda route: route.fulfill(
+                path=str(tailwind), content_type='application/javascript'))
+        return browser, context.new_page()
+
+    def test_billing_lists_scroll_to_pagination_at_desktop_and_mobile_widths(self):
+        customer = Customer.objects.create(organization=self.organization, tenant=self.organization,
+                                           name='Scroll Test Customer', customer_type='internet', location='Moshi')
+        doc_types = ('invoice', 'receipt', 'quotation')
+        day = date(2026, 1, 1)
+        for doc_type in doc_types:
+            for index in range(30):
+                BillingDocument.objects.create(organization=self.organization, tenant=self.organization,
+                    document_type=doc_type, number=f'{doc_type}-{index:02}', customer=customer,
+                    issue_date=day, due_date=day, status='paid' if doc_type == 'receipt' else 'draft',
+                    payment_date=day if doc_type == 'receipt' else None,
+                    payment_method='cash' if doc_type == 'receipt' else '')
+        with sync_playwright() as playwright:
+            browser, page = self.open_browser(playwright)
+            for width in (1440, 320):
+                page.set_viewport_size({'width': width, 'height': 820})
+                for doc_type in doc_types:
+                    with self.subTest(width=width, doc_type=doc_type):
+                        response = page.goto(self.live_server_url + reverse('billing:document_list', args=[doc_type]))
+                        self.assertEqual(response.status, 200)
+                        table_region = page.locator('.jims-document-table-scroll')
+                        expect(table_region.locator('tbody tr')).to_have_count(25)
+                        self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'))
+                        if width == 320:
+                            table_region.focus()
+                            page.keyboard.press('ArrowRight')
+                            page.wait_for_function("document.querySelector('.jims-document-table-scroll').scrollLeft > 0")
+                        page.mouse.move(width - 25, 650)
+                        page.mouse.wheel(0, 5000)
+                        expect(page.get_by_role('link', name='Next page')).to_be_in_viewport()
+                        self.assertGreater(page.evaluate('window.scrollY'), 0)
+            browser.close()
+
+    def test_purchase_layout_uses_available_width_and_preserves_tracking_draft(self):
+        with sync_playwright() as playwright:
+            browser, page = self.open_browser(playwright)
+            page.goto(self.live_server_url + reverse('inventory:purchase_create'))
+            header = page.locator('.purchase-grid-heading')
+            row = page.locator('[data-purchase-line]').first
+            page.set_viewport_size({'width': 1600, 'height': 900})
+            expect(header).to_be_visible()
+            row.get_by_role('button', name='Tracking details for line 1: Add details').click()
+            tracking = page.locator('[data-tracking-panel]')
+            expect(page.locator('[data-purchase-grid-layout] > [data-tracking-panel]')).to_be_visible()
+            batch = tracking.get_by_label('Batch reference')
+            batch.fill('DRAFT-42')
+            for width in (1200, 1024, 768, 390, 320):
+                with self.subTest(width=width):
+                    page.set_viewport_size({'width': width, 'height': 844})
+                    expect(row.locator('[data-inline-tracking-host] > [data-tracking-panel]')).to_be_visible()
+                    expect(batch).to_have_value('DRAFT-42')
+                    self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'))
+            expect(header).to_be_hidden()
+            page.locator('.purchase-more summary').click()
+            expect(page.get_by_role('button', name='Import / paste rows')).to_be_in_viewport()
+            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'))
+            page.locator('.purchase-more summary').click()
+            page.set_viewport_size({'width': 1024, 'height': 844})
+            expect(header).to_be_hidden()
+            page.get_by_role('button', name='Minimize navigation').click()
+            expect(header).to_be_visible()
+            expect(batch).to_have_value('DRAFT-42')
+            page.set_viewport_size({'width': 320, 'height': 844})
+            page.get_by_role('button', name='Close tracking details').click()
+            expect(row.get_by_role('button', name='Tracking details for line 1: Batch set')).to_be_focused()
+            page.get_by_role('button', name='Add row').click()
+            expect(page.locator('[data-purchase-line]')).to_have_count(2)
+            expect(page.get_by_role('button', name='Save & Review')).to_be_visible()
+            browser.close()
 
     def test_entry_tables_desktop_mobile_and_supplier_errors(self):
         output = Path(settings.BASE_DIR) / 'docs/screenshots/entry-tables'

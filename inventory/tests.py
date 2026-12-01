@@ -783,6 +783,10 @@ class InventoryAcceptanceTests(TestCase):
         line = CartLine.objects.get(cart=cart, product=serialized_product)
         self.assertRedirects(response, reverse('inventory:cart_detail', args=[cart.pk]))
         self.assertTrue(CartSerialSelection.objects.filter(cart_line=line, stock_unit=serial).exists())
+        cart_page = self.client.get(reverse('inventory:cart_detail', args=[cart.pk]))
+        edit_url = reverse('inventory:cart_line_edit', args=[cart.pk, line.pk])
+        self.assertRegex(cart_page.content.decode(), rf'href="{edit_url}"[^>]*>Managed Router</a>')
+        self.assertNotContains(cart_page, 'Edit quantity and serials')
 
     def test_serialized_cart_line_has_explicit_remove_action_and_zero_is_not_delete(self):
         serialized_product = self.make_product('Removable Router', 'SER-REMOVE-001', serialized=True)

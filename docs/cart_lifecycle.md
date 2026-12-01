@@ -124,12 +124,24 @@ standalone invoice payment workflows remain supported. Regression coverage lives
 
 ### Repeated product additions
 
-Each draft cart retains exactly one line per product (`uniq_cart_product`). The
-add-item action adds the submitted quantity and additional serials to that line;
-the edit action replaces its quantity and serial selections. Selecting a serial
-already on that line fails with an actionable validation error and no mutation.
-Changing an edited line to a product already in the cart likewise fails safely.
-The add screen explains these semantics before submission.
+A draft cart retains one line per product and selling-unit identity. A standard
+product has one line. An activated packaging product can have one base-unit line
+and separate lines for each package definition. Add item adds the submitted
+quantity and additional serials or physical allocations to the matching line.
+Edit sets the full quantity and replaces that line's selections. A serial already
+on that line, a piece quantity already used elsewhere in the cart, or an edit
+that collides with another line's identity fails safely.
+
+The add page links directly to existing lines. The edit page shows the saved
+quantity and asks for the new total. The physical-piece review displays the
+required and entered base quantities, and the server reports any mismatch.
+Suggest pieces previews an eligible selection using opened/returned pieces first
+where appropriate. For an add, the suggestion accounts for all current cart
+allocations. For an edit, it can reuse the current line's allocations. The
+preview preserves the entered quantity, requires a separate save, and does
+not create a draft, write allocations or reserve stock. Full packages still
+require intact eligible pieces. Reloading the edit screen after a configuration
+change allows the operator to review and submit against the current version.
 
 `CartService.save_line` checks permission and visible tenant/owner scope, locks
 the draft parent before looking up the existing line, and validates the submitted
@@ -142,7 +154,8 @@ serial availability. No stock balances, unit states or movements change here.
 No migration or historical data rewrite is required.
 
 Regression coverage: `inventory.tests_cart_line_merge`, including simultaneous
-first additions against PostgreSQL. The transaction and lock design follows
+first additions against PostgreSQL, and `inventory.tests_packaging_sales` for
+quantity edits, additional cuts and stock-neutral suggestions. The transaction and lock design follows
 [Django 5.2 transactions](https://docs.djangoproject.com/en/5.2/topics/db/transactions/)
 and [row locking](https://docs.djangoproject.com/en/5.2/ref/models/querysets/#select-for-update).
 

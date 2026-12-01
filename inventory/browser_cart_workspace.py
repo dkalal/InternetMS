@@ -10,13 +10,12 @@ from django.urls import reverse
 from playwright.sync_api import expect, sync_playwright
 
 from . import tests_cart_lifecycle as fixtures
-from .models import Cart, InventoryBalance, StockUnit
+from .models import Cart, InventoryBalance, StockContainer, StockUnit
+from .tests_packaging_receipts import ReceiptFixture
 from billing.models import BillingDocument
 
 
-@override_settings(DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
-                   CSRF_COOKIE_SECURE=False, ALLOWED_HOSTS=['localhost', 'testserver'])
-class CartWorkspaceBrowserChecks(fixtures.CartFixture, StaticLiveServerTestCase):
+class CartBrowser:
     def browser(self, playwright):
         browser = playwright.chromium.launch(channel=os.environ.get('PLAYWRIGHT_BROWSER_CHANNEL', 'msedge') or None, headless=True)
         context = browser.new_context(viewport={'width': 1440, 'height': 1000})
@@ -29,6 +28,10 @@ class CartWorkspaceBrowserChecks(fixtures.CartFixture, StaticLiveServerTestCase)
         page = context.new_page()
         return browser, page
 
+
+@override_settings(DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
+                   CSRF_COOKIE_SECURE=False, ALLOWED_HOSTS=['localhost', 'testserver'])
+class CartWorkspaceBrowserChecks(fixtures.CartFixture, CartBrowser, StaticLiveServerTestCase):
     def open_workspace(self, page):
         page.goto(self.live_server_url + reverse('inventory:cart_list'))
         page.get_by_role('button', name='Start sale', exact=True).first.click()
@@ -70,6 +73,29 @@ class CartWorkspaceBrowserChecks(fixtures.CartFixture, StaticLiveServerTestCase)
             browser.close()
         self.assertEqual(Cart.objects.count(), 1)
         self.assertEqual(BillingDocument.objects.filter(document_type='receipt').count(), 1)
+
+    def test_workspace_icons_and_collapsed_navigation_accessible_names(self):
+        with sync_playwright() as playwright:
+            browser, page = self.browser(playwright)
+            page.goto(self.live_server_url + reverse('inventory:cart_list'))
+
+            sidebar = page.get_by_role('complementary', name='Primary navigation')
+            inventory = sidebar.get_by_role('link', name='Inventory', exact=True)
+            icon = inventory.locator('svg')
+            expect(icon).to_have_attribute('aria-hidden', 'true')
+            expect(icon).to_have_css('fill', 'none')
+
+            page.get_by_role('button', name='Minimize navigation').click()
+            expand = page.get_by_role('button', name='Expand navigation')
+            expect(expand).to_have_attribute('aria-expanded', 'false')
+            expect(expand.locator('svg')).to_have_css('transform', 'matrix(-1, 0, 0, -1, 0, 0)')
+            expect(inventory).to_be_visible()
+
+            expand.click()
+            expect(page.get_by_role('button', name='Minimize navigation')).to_have_attribute('aria-expanded', 'true')
+            module_icon = page.get_by_role('navigation', name='Inventory sections').get_by_role('link', name='Selling').locator('svg')
+            expect(module_icon).to_have_css('fill', 'none')
+            browser.close()
 
     def test_customer_layout_and_quotation_preserve_customer_without_separate_save(self):
         self.product.item_type = "service"
@@ -121,3 +147,46 @@ class CartWorkspaceBrowserChecks(fixtures.CartFixture, StaticLiveServerTestCase)
             expect(page.get_by_text('A draft is saved when you add an item or save sale details.')).to_be_visible()
             browser.close()
         self.assertFalse(Cart.objects.exists())
+
+
+@override_settings(DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
+                   CSRF_COOKIE_SECURE=False, ALLOWED_HOSTS=['localhost', 'testserver'])
+class PackagingCartBrowserChecks(ReceiptFixture, CartBrowser, StaticLiveServerTestCase):
+    def test_suggest_and_save_adjusted_meter_quantity(self):
+        self.line()
+        self.receive()
+        self.client.force_login(self.actor)
+        cart = Cart.objects.create(tenant=self.org, organization=self.org, created_by=self.actor)
+        piece = StockContainer.objects.order_by('pk').first()
+        add = reverse('inventory:cart_line_create', args=[cart.pk])
+        response = self.client.post(add, {
+            'product': self.product.pk, 'quantity': '25', 'discount_amount': '0',
+            'sale_configuration': self.product.packaging_version, f'container_{piece.pk}': '25',
+        })
+        self.assertEqual(response.status_code, 302)
+
+        with sync_playwright() as playwright:
+            browser, page = self.browser(playwright)
+            page.goto(self.live_server_url + reverse('inventory:cart_detail', args=[cart.pk]))
+            page.locator('[data-pos-lines]').get_by_role('link', name=self.product.name, exact=True).click()
+            expect(page.locator('[data-piece-progress]')).to_have_text('25 of 25 base units allocated.')
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.get_by_label('Selling unit').select_option(str(self.package.pk))
+            page.get_by_label('New total quantity').fill('0.2')
+            expect(page.locator('[data-piece-progress]')).to_have_text(
+                'Enter a whole quantity to see how many base units to allocate.'
+            )
+            page.get_by_label('Selling unit').select_option('')
+            page.get_by_label('New total quantity').fill('40')
+            expect(page.locator('[data-piece-progress]')).to_have_text('25 of 40 base units allocated. Allocate 15 more.')
+            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'))
+            page.get_by_role('button', name='Suggest pieces').click()
+            expect(page.get_by_text('Review the suggested pieces, then save when ready.')).to_be_visible()
+            expect(page.locator('[data-piece-progress]')).to_have_text('40 of 40 base units allocated.')
+            expect(page.get_by_text('25 m', exact=True)).to_be_visible()
+            page.get_by_role('button', name='Update cart item').click()
+            page.wait_for_url(self.live_server_url + reverse('inventory:cart_detail', args=[cart.pk]))
+            browser.close()
+
+        self.assertEqual(cart.lines.get().quantity, 40)
+        self.assertEqual(cart.lines.get().container_selections.get().base_quantity, 40)

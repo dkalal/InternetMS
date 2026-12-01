@@ -4,7 +4,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
-from products.models import Product, ProductCategory, UnitOfMeasure
+from products.models import Product, ProductCategory, ProductPackaging, UnitOfMeasure
 from users.models import Organization, UserAccessProfile, TenantMembership, TenantPermissionGrant
 from users.permissions import PermissionCode
 
@@ -209,3 +209,21 @@ class PurchaseProductSearchTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.json()['results'][0]['id'], self.product.pk)
         self.assertNotIn('buying_price', response.json()['results'][0])
+
+    def test_package_estimate_is_exact_and_cost_permission_protected(self):
+        Product.objects.filter(pk=self.product.pk).update(
+            is_serialized=False, packaging_enabled=True, buying_price=Decimal('10.123456'))
+        self.product.refresh_from_db()
+        box = UnitOfMeasure.objects.create(organization=self.organization, tenant=self.organization, name='Box', symbol='box')
+        ProductPackaging.objects.create(tenant=self.organization, product=self.product, unit=box,
+                                        version=1, factor=305, standard_price=4000)
+        self.client.force_login(self.admin)
+        option = self.client.get(self.url, {'q': self.product.sku}).json()['results'][0]['packaging_options'][0]
+        self.assertEqual(Decimal(option['estimated_buying_cost']), Decimal('3087.654080'))
+        membership = TenantMembership.objects.get(user=self.sales, tenant=self.organization)
+        TenantPermissionGrant.objects.create(membership=membership, action_code=PermissionCode.PURCHASES_CREATE,
+                                             granted_by=TenantMembership.objects.get(user=self.admin, tenant=self.organization))
+        self.client.force_login(self.sales)
+        result = self.client.get(self.url, {'q': self.product.sku}).json()['results'][0]
+        self.assertNotIn('buying_price', result)
+        self.assertNotIn('estimated_buying_cost', result['packaging_options'][0])

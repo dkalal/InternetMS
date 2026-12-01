@@ -28,7 +28,7 @@
             <div>{% include "components/form_field.html" with field=form.supplier hide_help=True %}</div>
             {% if INVENTORY_CAN_MANAGE_SUPPLIERS %}
               <a href="{% url 'inventory:supplier_create' %}" data-open-quick-supplier data-create-record-url="{% url 'inventory:supplier_create' %}?purchase_modal=1" data-create-record-kind="supplier" class="jims-btn jims-btn-secondary purchase-supplier-create" aria-label="New supplier" title="New supplier">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2m4-14v8m-4-4h8"/></svg>
+                {% include "components/icons/users.html" with icon_size=20 only %}
               </a>
             {% endif %}
           </div>
@@ -80,7 +80,7 @@
         </section>
       </div>
 
-      <aside class="purchase-tracking" data-tracking-panel aria-label="Line tracking details" hidden>
+      <aside id="purchase-line-tracking" class="purchase-tracking" data-tracking-panel aria-label="Line tracking details" hidden>
         <div class="purchase-tracking-heading"><h2 data-tracking-title>Tracking details</h2><button type="button" class="purchase-tracking-close" data-close-line-details aria-label="Close tracking details" title="Close tracking details">&#215;</button></div>
         <div class="purchase-tracking-identity"><div><h3 data-tracking-product>Choose a product</h3><p data-tracking-sku></p></div><p data-tracking-quantity></p></div>
         <div class="purchase-tracking-fields" data-tracking-fields></div>

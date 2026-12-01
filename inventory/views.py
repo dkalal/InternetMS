@@ -546,7 +546,7 @@ def purchase_product_search(request):
                 'serialized': product.is_serialized,
                 'expiry': product.track_expiry,
                 'selling_price': str(product.selling_price),
-                **_packaging_meta(product),
+                **_packaging_meta(product, include_cost=can_view_costs),
                 **({'buying_price': str(product.buying_price)} if can_view_costs else {}),
             }
             for product in rows[:PURCHASE_PRODUCT_SEARCH_PAGE_SIZE]
@@ -758,13 +758,17 @@ def _packaging_prefetch(organization):
         to_attr='available_purchase_packages')
 
 
-def _packaging_meta(product):
+def _packaging_meta(product, *, include_cost=False):
     from .packaging_receipts import packaging_options
+    options = packaging_options(product)
+    if include_cost:
+        for option in options:
+            option['estimated_buying_cost'] = str(product.buying_price * Decimal(option['factor']))
     return {'packaging_enabled': product.packaging_enabled, 'packaging_version': product.packaging_version,
-            'packaging_options': packaging_options(product)}
+            'packaging_options': options}
 
 
-def _purchase_product_meta(organization, formset):
+def _purchase_product_meta(organization, formset, *, include_cost=False):
     product_ids = {
         form.instance.product_id
         for form in formset.forms
@@ -775,10 +779,11 @@ def _purchase_product_meta(organization, formset):
             'name': product.name,
             'serialized': product.is_serialized,
             'expiry': product.track_expiry,
-                **_packaging_meta(product),
+            **_packaging_meta(product, include_cost=include_cost),
             'sku': product.sku,
             'base_unit': product.sales_unit.label if product.sales_unit_id else product.get_measure_unit_display(),
             'selling_price': str(product.selling_price),
+            **({'buying_price': str(product.buying_price)} if include_cost else {}),
         }
         for product in Product.objects.filter(
             tenant=organization,
@@ -818,7 +823,8 @@ def _render_purchase_workspace(request, *, organization, purchase, form, formset
         'formset': formset,
         'purchase': purchase,
         'workspace_title': 'Edit Purchase' if purchase.pk else 'New Purchase',
-        'product_meta': _purchase_product_meta(organization, formset),
+        'product_meta': _purchase_product_meta(organization, formset, include_cost=has_tenant_permission(
+            request.user, organization, PermissionCode.COST_REPORT_VIEW, membership=request.membership)),
         'product_search_url': reverse('inventory:purchase_product_search'),
         'purchase_rows_preview_url': reverse('inventory:purchase_rows_preview'),
         'import_token': request.POST.get('import_token') or str(uuid.uuid4()),
@@ -1346,7 +1352,10 @@ def cart_workspace(request, token):
     else:
         kwargs['instance'] = cart
     form = form_class(request.POST if request.method == 'POST' else None, **kwargs)
-    if request.method == 'POST':
+    preview_pieces = line_mode and request.method == 'POST' and request.POST.get('suggest_pieces') == '1'
+    if preview_pieces:
+        form.suggest_physical_pieces()
+    elif request.method == 'POST':
         try:
             saved = materialize(token=token, organization=organization, actor=request.user,
                                 membership=request.membership, action=request.POST.get('workspace_action', 'details'),
@@ -1369,19 +1378,13 @@ def cart_workspace(request, token):
                 return JsonResponse({'ok': True, 'redirect_url': reverse('inventory:cart_detail', args=[saved.pk])})
             return redirect('inventory:cart_detail', pk=saved.pk)
     if line_mode:
-        product_id = request.POST.get('product') if request.method == 'POST' else request.GET.get('product')
-        product = (
-            Product.objects.filter(tenant=organization, pk=product_id).first()
-            if str(product_id).isascii() and str(product_id).isdecimal() and len(str(product_id)) <= 18
-            else None
-        )
         response = render(request, 'inventory/cart_line_form.html', {
-            'cart': cart, 'form': form, 'title': 'Add cart item', 'selected_product': product,
+            'cart': cart, 'form': form, 'title': 'Add cart item', 'selected_product': form.selected_product,
             'workspace_token': token,
         })
     else:
         response = _render_cart_builder(request, organization, cart, form, CartPaymentForm(cart_id=None), workspace_token=token)
-    if request.method == 'POST':
+    if request.method == 'POST' and not preview_pieces:
         response.status_code = 422
     return response
 
@@ -1484,27 +1487,20 @@ def cart_line_form(request, cart_pk, line_pk=None):
     organization = _scope(request, PermissionCode.CART_MANAGE)
     cart = get_object_or_404(Cart.objects.filter(tenant=organization, status=Cart.Status.DRAFT), pk=cart_pk)
     line = get_object_or_404(CartLine, pk=line_pk, cart=cart) if line_pk else None
-    initial = {'product': request.GET.get('product')} if not line and request.GET.get('product') else None
+    saved_quantity = line.quantity if line else None
+    saved_unit = (line.selected_unit_snapshot or line.product.get_measure_unit_display()) if line else ''
+    initial = {'product': request.GET['product']} if request.GET.get('product') else None
     form = CartLineForm(
-        request.POST or None, instance=line, organization=organization, initial=initial,
+        request.POST if request.method == 'POST' else None, instance=line, organization=organization, initial=initial,
         sale_pricing_category=cart.sale_pricing_category, cart=cart, membership=request.membership,
     )
-    selected_product_id = request.POST.get('product') if request.method == 'POST' else (
-        request.GET.get('product') or (line.product_id if line else None)
-    )
-    selected_product = Product.objects.filter(tenant=organization, pk=selected_product_id).first() if selected_product_id else None
-    if request.method == 'POST' and form.is_valid():
-        unit_price, _ = CartService.line_pricing(
-            product=form.cleaned_data['product'], quantity=form.cleaned_data['quantity'], customer=cart.customer,
-            sale_pricing_category=cart.sale_pricing_category,
-            packaging=form.instance.packaging, aggregate_base_quantity=form.aggregate_base_quantity,
-        )
-        if form.cleaned_data['discount_amount'] > form.cleaned_data['quantity'] * unit_price:
-            form.add_error('discount_amount', 'Discount cannot exceed the effective sale price.')
-            return render(request, 'inventory/cart_line_form.html', {
-                'form': form, 'cart': cart, 'line': line, 'selected_product': selected_product,
-                'title': 'Edit cart item' if line else 'Add cart item',
-            })
+    selected_product = form.selected_product
+    existing_lines = cart.lines.filter(tenant=organization, product=selected_product) if (
+        not line and selected_product and selected_product.packaging_enabled
+    ) else ()
+    if request.method == 'POST' and request.POST.get('suggest_pieces') == '1':
+        form.suggest_physical_pieces()
+    elif request.method == 'POST' and form.is_valid():
         try:
             CartService.save_line(
                 organization=organization, cart_id=cart.pk, data=request.POST,
@@ -1516,20 +1512,15 @@ def cart_line_form(request, cart_pk, line_pk=None):
                     form.add_error(field if field in form.fields else None, errors)
             else:
                 form.add_error(None, exc)
-            return render(request, 'inventory/cart_line_form.html', {
-                'form': form, 'cart': cart, 'line': line, 'selected_product': selected_product,
-                'title': 'Edit cart item' if line else 'Add cart item',
-            })
         except (InventoryError, BillingServiceError) as exc:
-            form.add_error('discount_amount', str(exc))
-            return render(request, 'inventory/cart_line_form.html', {
-                'form': form, 'cart': cart, 'line': line, 'selected_product': selected_product,
-                'title': 'Edit cart item' if line else 'Add cart item',
-            })
-        messages.success(request, 'Cart item saved. Stock remains unchanged until full payment.')
-        return redirect('inventory:cart_detail', pk=cart.pk)
+            form.add_error(None, str(exc))
+        else:
+            messages.success(request, 'Cart item updated.' if line else 'Quantity added to the cart.')
+            return redirect('inventory:cart_detail', pk=cart.pk)
     return render(request, 'inventory/cart_line_form.html', {
         'form': form, 'cart': cart, 'line': line, 'selected_product': selected_product,
+        'existing_lines': existing_lines,
+        'saved_quantity': saved_quantity, 'saved_unit': saved_unit,
         'title': 'Edit cart item' if line else 'Add cart item',
     })
 

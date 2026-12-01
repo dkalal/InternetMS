@@ -72,7 +72,7 @@
                         <details class="group {% if form.instance.pk %}md:col-span-12{% else %}w-full{% endif %}" {% if form.address.value or form.address.errors %}open{% endif %}>
                             <summary class="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-600/30">
                                 <span>{% if form.address.value %}Full address{% else %}Add full address{% endif %}</span>
-                                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" class="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden="true"><path d="m5 7.5 5 5 5-5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                {% include "components/icons/chevron-down.html" with icon_class="h-4 w-4 transition-transform group-open:rotate-180" only %}
                             </summary>
                             <div class="mt-2 max-w-2xl">{% include "components/form_field.html" with field=form.address hide_help=True %}</div>
                         </details>
@@ -133,7 +133,7 @@
                     <details class="group {% if form.instance.pk %}mt-5 rounded-lg border border-slate-200 bg-white{% else %}mt-3 border-t border-slate-200{% endif %}" {% if form.ip_address.value or form.vlan_id.value or form.ip_address.errors or form.vlan_id.errors %}open{% endif %}>
                         <summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-brand-600/30">
                             <span><span class="text-sm font-semibold text-slate-900">Network details</span><span class="text-sm text-slate-500"> · Optional</span></span>
-                            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" class="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" aria-hidden="true"><path d="m5 7.5 5 5 5-5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                            {% include "components/icons/chevron-down.html" with icon_class="h-4 w-4 text-slate-500 transition-transform group-open:rotate-180" only %}
                         </summary>
                         <div class="{% if form.instance.pk %}grid grid-cols-1 gap-4 border-t border-slate-200 p-4 md:grid-cols-2{% else %}flex flex-wrap gap-3 border-t border-slate-200 px-4 py-3{% endif %}">
                             <div class="min-w-0 {% if not form.instance.pk %}w-full sm:w-[210px]{% endif %}">{% include "components/form_field.html" with field=form.ip_address %}</div>
@@ -155,7 +155,7 @@
                         <details class="group {% if form.instance.pk %}md:col-span-8{% else %}w-full{% endif %}" {% if form.tin_number.value or form.vrn_number.value or form.tin_number.errors or form.vrn_number.errors %}open{% endif %}>
                             <summary class="inline-flex min-h-11 cursor-pointer list-none items-center gap-2 rounded-md text-sm font-medium text-brand-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-600/30">
                                 <span>Business tax identity</span>
-                                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" class="h-4 w-4 transition-transform group-open:rotate-180" aria-hidden="true"><path d="m5 7.5 5 5 5-5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                                {% include "components/icons/chevron-down.html" with icon_class="h-4 w-4 transition-transform group-open:rotate-180" only %}
                             </summary>
                             <div class="mt-2 {% if form.instance.pk %}grid grid-cols-1 gap-4 sm:grid-cols-2{% else %}flex flex-wrap gap-3{% endif %}">
                                 <div class="min-w-0 {% if not form.instance.pk %}w-full sm:w-[180px]{% endif %}">{% include "components/form_field.html" with field=form.tin_number hide_help=True %}</div>

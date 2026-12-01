@@ -65,3 +65,11 @@ test('bulk selection supplies the same catalog default', () => {
   assert.equal(cost.value, '45.123456');
   assert.equal(context.totalForms.value, '1');
 });
+test('buying hint shows base and estimated package costs without inventing prices', () => {
+  const { context } = setup();
+  assert.equal(context.purchaseBuyingHint({base_unit: 'meter', buying_price: '10.000000', packaging_enabled: true,
+    packaging_options: [{label: 'box (305 meter)', estimated_buying_cost: '3050.000000'}]}),
+    'Buying: TZS 10 / meter · Estimated: TZS 3050 / box (305 meter)');
+  assert.equal(context.purchaseBuyingHint({base_unit: 'meter', buying_price: '0.000000'}), 'Buying: TZS 0 / meter');
+  assert.equal(context.purchaseBuyingHint({base_unit: 'meter', packaging_enabled: true, packaging_options: []}), '');
+});

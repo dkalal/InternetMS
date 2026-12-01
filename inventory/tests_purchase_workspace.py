@@ -106,6 +106,12 @@ class UnifiedPurchaseWorkspaceTests(TestCase):
         )
         return purchase
 
+    def test_edit_workspace_includes_authorized_catalog_cost_hint(self):
+        purchase = self.purchase()
+        response = self.client.get(reverse('inventory:purchase_edit', args=[purchase.pk]))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context['product_meta'][str(self.product.pk)]['buying_price'], '100.000000')
+
     def payload(self, *, action='save_review', supplier=None, product=None, reference='PUR-WS-NEW', **line):
         payload = {
             'action': action,

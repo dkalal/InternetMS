@@ -70,7 +70,7 @@
                   <div class="mt-2 flex justify-end">
                   {% if not product.pos_ready %}<button class="jims-btn jims-btn-secondary jims-btn-compact" type="button" disabled>Pricing review</button>
                   {% elif product.packaging_enabled %}
-                    <a class="jims-btn jims-btn-secondary jims-btn-compact" href="{% if cart.pk %}{% url 'inventory:cart_line_create' cart.pk %}?product={{ product.pk }}{% else %}{% url 'inventory:cart_workspace' workspace_token %}?line=1&amp;product={{ product.pk }}{% endif %}">Select unit and pieces</a>
+                    <a class="jims-btn jims-btn-secondary jims-btn-compact" href="{% if cart.pk %}{% url 'inventory:cart_line_create' cart.pk %}?product={{ product.pk }}{% else %}{% url 'inventory:cart_workspace' workspace_token %}?line=1&amp;product={{ product.pk }}{% endif %}">{% if product.in_cart %}Add more{% else %}Select unit and pieces{% endif %}</a>
                   {% elif product.is_serialized %}
                     {% if product.available_stock > 0 %}<a class="jims-btn jims-btn-secondary jims-btn-compact" href="{% if cart.pk %}{% url 'inventory:cart_line_create' cart.pk %}?product={{ product.pk }}{% else %}{% url 'inventory:cart_workspace' workspace_token %}?line=1&amp;product={{ product.pk }}{% endif %}">Select serial</a>{% else %}<button class="jims-btn jims-btn-secondary jims-btn-compact" disabled>Unavailable</button>{% endif %}
                   {% elif product.item_type == "service" or product.available_stock > 0 %}
