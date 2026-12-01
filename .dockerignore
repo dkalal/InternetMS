@@ -18,3 +18,5 @@ build
 Thumbs.db
 *.log
 node_modules
+
+.showcase

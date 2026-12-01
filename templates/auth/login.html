@@ -5,7 +5,7 @@
 {% block auth_content %}
   <span class="auth-step">Secure sign in</span>
   <h1 id="auth-title">Welcome back</h1>
-  <p class="auth-lede">Enter your account details to continue.</p>
+  <p class="auth-lede">{% if SHOWCASE_MODE %}Use your generated credentials to explore fictional business data.{% else %}Enter your account details to continue.{% endif %}</p>
   <form method="post" class="auth-form">
     {% csrf_token %}
     {% if next %}<input type="hidden" name="next" value="{{ next }}">{% endif %}
@@ -17,5 +17,5 @@
     {% if form.non_field_errors %}<div class="auth-error-summary" role="alert">{% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}</div>{% endif %}
     <button type="submit" class="auth-button">Sign in</button>
   </form>
-  <a class="auth-link" href="{% url 'password_reset' %}">Forgot password?</a>
+  {% if not SHOWCASE_MODE %}<a class="auth-link" href="{% url 'password_reset' %}">Forgot password?</a>{% endif %}
 {% endblock %}

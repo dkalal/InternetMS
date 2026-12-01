@@ -23,3 +23,6 @@ Thumbs.db
 
 # Isolated packaging verification output (synthetic test diagnostics).
 /.packaging-*.log
+
+# Generated local showroom data and uploads.
+/.showcase/
