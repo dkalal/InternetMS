@@ -3,8 +3,9 @@ import json
 import hashlib
 from uuid import uuid4
 
+from django import forms
 from django.core import signing
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.contrib import messages
 from django.db import transaction
 from django.http import JsonResponse
@@ -15,12 +16,14 @@ from audit.models import AuditLog
 from custom_fields.services import CustomFieldService
 from custom_fields.mixins import CustomFieldPageContextMixin
 from inventory.services import audit
+from internetservices.tailwind import apply_tailwind
 from users.models import Organization
 from users.permissions import PermissionCode, require_permission
 from users.tenancy import require_organization
 from .creation import save_purchase_product
 from .forms import ProductForm
-from .models import ProductCategory
+from .models import Product, ProductCategory, UnitOfMeasure
+from . import packaging
 from .pricing import can_view_cost
 
 MAX_ROWS = 200
@@ -62,8 +65,85 @@ def meaningful_row(values, baseline):
     return False
 
 
+class CatalogRowForm(ProductForm):
+    sell_in_two_units = forms.BooleanField(required=False, label='Sell in two units')
+    second_unit = forms.ModelChoiceField(UnitOfMeasure.objects.none(), required=False, label='Second selling unit')
+    units_per_second_unit = forms.IntegerField(
+        min_value=1, max_value=9999999999, required=False, label='Base units in one second unit',
+    )
+    second_unit_price = forms.DecimalField(
+        max_digits=12, decimal_places=2, min_value=0, required=False, label='Price per second unit (TZS)',
+    )
+    second_unit_fields = ('second_unit', 'units_per_second_unit', 'second_unit_price')
+
+    def __init__(self, *args, can_configure_second_unit=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        if can_configure_second_unit is None:
+            try:
+                packaging.authorize(organization=self.organization, actor=self.actor, stock=True)
+            except PermissionDenied:
+                can_configure_second_unit = False
+            else:
+                can_configure_second_unit = True
+        self.can_configure_second_unit = can_configure_second_unit
+        if not can_configure_second_unit:
+            self.fields['sell_in_two_units'].widget = forms.HiddenInput()
+            for name in self.second_unit_fields:
+                self.fields.pop(name)
+        else:
+            self.fields['second_unit'].queryset = UnitOfMeasure.objects.filter(
+                tenant=self.organization, is_active=True,
+            ).order_by('name')
+            apply_tailwind(self)
+        if self.is_bound and not self.fields['sell_in_two_units'].to_python(self['sell_in_two_units'].value()):
+            for name in self.second_unit_fields:
+                if name in self.fields:
+                    self.fields[name].disabled = True
+
+    def clean(self):
+        cleaned = super().clean()
+        if not cleaned.get('sell_in_two_units'):
+            return cleaned
+        if not self.can_configure_second_unit:
+            self.add_error(None, 'You do not have permission to configure a second selling unit.')
+            return cleaned
+        if (cleaned['item_type'] != Product.ItemType.PHYSICAL or not cleaned.get('track_stock')
+                or cleaned.get('is_serialized')):
+            self.add_error('sell_in_two_units', 'Choose a stock-tracked product without serial numbers.')
+        for name in self.second_unit_fields:
+            if cleaned.get(name) is None and name not in self.errors:
+                self.add_error(name, 'Enter a value for the second selling unit.')
+        base_unit = cleaned.get('sales_unit')
+        if base_unit is None:
+            self.add_error('sell_in_two_units', 'Choose a base sales unit first.')
+        elif cleaned.get('second_unit') == base_unit:
+            self.add_error('second_unit', 'Choose a unit different from the base sales unit.')
+        if all(cleaned.get(name) is not None for name in ('buying_price', 'units_per_second_unit', 'second_unit_price')):
+            if cleaned['second_unit_price'] <= cleaned['buying_price'] * cleaned['units_per_second_unit']:
+                self.add_error('second_unit_price', 'The second unit price must be greater than its buying cost.')
+        return cleaned
+
+
+def configure_new_product_units(*, product, form, organization, actor):
+    from inventory.packaging import PackagingActivationService
+
+    values = form.cleaned_data
+    packaging.PackagingService.configure(
+        organization=organization, actor=actor, product_id=product.pk,
+        unit_id=values['second_unit'].pk, factor=values['units_per_second_unit'],
+        prices={'standard_price': values['second_unit_price']},
+    )
+    product.refresh_from_db(fields=['packaging_version'])
+    PackagingActivationService.change(
+        organization=organization, actor=actor, product_id=product.pk, enabled=True,
+        request_key=uuid4(), reason='Second selling unit selected at product creation.',
+        expected_quantity=0, expected_average_cost=product.buying_price,
+        expected_version=product.packaging_version, containers=[],
+    )
+
+
 def workspace_form(organization, actor, *args, **kwargs):
-    form = ProductForm(*args, organization=organization, actor=actor, **kwargs)
+    form = CatalogRowForm(*args, organization=organization, actor=actor, **kwargs)
     form.fields['category'].disabled = True
     if not can_view_cost(actor=actor, organization=organization):
         form.fields['buying_price'].disabled = True
@@ -97,6 +177,8 @@ def product_workspace(request):
             'columns': [{'name': n, 'label': label, 'field': form[n]} for n, label in columns],
             'detail_fields': [form[n] for n in ('item_type', 'is_active', 'tax_eligible',
                 'track_stock', 'is_serialized', 'track_expiry', 'reorder_threshold')],
+            'second_unit_toggle': form['sell_in_two_units'] if form.can_configure_second_unit else None,
+            'second_unit_fields': [form[name] for name in form.second_unit_fields if name in form.fields],
             'wholesale_fields': [form[n] for n in ('allow_wholesale', 'wholesale_price', 'wholesale_min_quantity')],
             'additional_fields': [form[n] for n in form.custom_field_names],
             'required_details': form.has_required_custom_fields,
@@ -134,7 +216,8 @@ def product_workspace(request):
             if not isinstance(values, dict) or any(isinstance(v, (dict, list)) for v in values.values()):
                 raise ValueError('Invalid cell values.')
             form = workspace_form(organization, request.user, values,
-                                  {'image': request.FILES[row['id']]} if row['id'] in request.FILES else {})
+                                  {'image': request.FILES[row['id']]} if row['id'] in request.FILES else {},
+                                  can_configure_second_unit=baseline.can_configure_second_unit)
             meaningful = meaningful_row(values, baseline) or row['id'] in request.FILES
             if not meaningful:
                 continue
@@ -163,7 +246,6 @@ def product_workspace(request):
 
 def save_product_batch(*, organization, actor, forms_to_save, batch_key, fingerprint=None):
     """Persist validated product forms, audit and custom fields as one aggregate."""
-    from django.core.exceptions import PermissionDenied
     from users.permissions import has_tenant_permission
     if not has_tenant_permission(actor, organization, PermissionCode.PRODUCTS_CREATE):
         raise PermissionDenied("Insufficient permissions.")
@@ -194,6 +276,12 @@ def save_product_batch(*, organization, actor, forms_to_save, batch_key, fingerp
                 finally:
                     if product.image and product.image._committed:
                         stored.append((product.image.storage, product.image.name))
+                if form.cleaned_data.get('sell_in_two_units'):
+                    try:
+                        configure_new_product_units(product=product, form=form, organization=organization, actor=actor)
+                    except ValidationError as exc:
+                        form.add_error('sell_in_two_units', exc)
+                        raise BatchRowError(row['id'], form.errors.get_json_data()) from exc
                 CustomFieldService.save_custom_field_values(product, form.cleaned_data, user=actor)
                 audit(organization=organization, actor=actor, action='inventory.product.created', obj=product,
                       new_value={'sku': product.sku, 'name': product.name, 'item_type': product.item_type, 'has_image': bool(product.image)})
