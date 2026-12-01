@@ -9,7 +9,7 @@ from audit.models import AuditLog
 from inventory.models import StockAdjustment
 from inventory.services import InventoryService
 from products.models import Product, ProductCategory, UnitOfMeasure
-from products.services import ProductUnitTransitionService
+from products.services import ProductUnitTransitionError, ProductUnitTransitionService
 from users.models import Organization
 
 
@@ -83,6 +83,8 @@ class Command(BaseCommand):
             ))
             return
 
+        if options['legacy_reserve']:
+            raise CommandError('A replacement requires zero remaining stock for the legacy SKU. Use --legacy-reserve 0.')
         current_quantity = product.available_stock
         original_unit = product.get_measure_unit_display()
         if current_quantity != options['expected_current_quantity']:
@@ -118,35 +120,28 @@ class Command(BaseCommand):
                 actor=actor,
                 notes=f"Sample-data unit repair: clear mixed-unit balance. {options['reason']}",
             )
-        if options['legacy_reserve']:
-            InventoryService.adjust_stock(
+        try:
+            successor, created = ProductUnitTransitionService.create_successor(
                 organization=organization,
-                product_id=product.pk,
-                quantity_delta=options['legacy_reserve'],
-                reason=StockAdjustment.Reason.CORRECTION,
+                source_product_id=product.pk,
                 actor=actor,
-                notes='Sample-data unit repair: reserve legacy units for issued historical invoices.',
+                transition_key=transition_key,
+                values={
+                    'name': options['successor_name'],
+                    'sku': options['successor_sku'].strip().upper(),
+                    'catalog_category': category,
+                    'sales_unit': successor_unit,
+                    'buying_price': options['successor_buying_price'],
+                    'selling_price': options['successor_selling_price'],
+                    'technician_price': None,
+                    'allow_wholesale': False,
+                    'wholesale_price': None,
+                    'wholesale_min_quantity': Decimal('1'),
+                    'reason': options['reason'],
+                },
             )
-
-        successor, created = ProductUnitTransitionService.create_successor(
-            organization=organization,
-            source_product_id=product.pk,
-            actor=actor,
-            transition_key=transition_key,
-            values={
-                'name': options['successor_name'],
-                'sku': options['successor_sku'].strip().upper(),
-                'catalog_category': category,
-                'sales_unit': successor_unit,
-                'buying_price': options['successor_buying_price'],
-                'selling_price': options['successor_selling_price'],
-                'technician_price': None,
-                'allow_wholesale': False,
-                'wholesale_price': None,
-                'wholesale_min_quantity': Decimal('1'),
-                'reason': options['reason'],
-            },
-        )
+        except ProductUnitTransitionError as exc:
+            raise CommandError(str(exc)) from exc
         if not created:
             raise CommandError('Transition exists without the final reconciliation audit event.')
         if options['successor_stock']:

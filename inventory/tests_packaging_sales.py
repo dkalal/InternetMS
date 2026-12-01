@@ -1,6 +1,7 @@
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from billing.models import BillingDocument
 from billing.services import BillingService, BillingServiceError, LineItemInput
@@ -77,6 +78,29 @@ class PackagingSaleTests(ReceiptFixture, TestCase):
         with self.assertRaises(BillingServiceError):
             self.invoice('1', package=True, selections=[(999999999, Decimal('305'))])
         self.assertEqual(BillingDocument.objects.count(), before)
+
+    def test_cart_rejects_missing_or_invalid_physical_selections_without_mutation(self, ready):
+        from django.http import QueryDict
+        from users.permissions import membership_for
+        from .models import Cart
+        from .services import CartService
+
+        cart = Cart.objects.create(tenant=self.org, organization=self.org, created_by=self.actor)
+        membership = membership_for(self.actor, self.org)
+        for payload, message in (
+            ({}, 'Review and select physical pieces'),
+            ({'container_payload': '{'}, 'Physical-piece form data is invalid'),
+        ):
+            with self.subTest(payload=payload):
+                data = QueryDict('', mutable=True)
+                data.update(product=str(self.product.pk), quantity='1', discount_amount='0',
+                            sale_packaging=str(self.package.pk),
+                            sale_configuration=str(self.product.packaging_version), **payload)
+                with self.assertRaisesMessage(ValidationError, message):
+                    CartService.save_line(organization=self.org, cart_id=cart.pk, data=data,
+                                          actor=self.actor, membership=membership)
+                self.assertFalse(cart.lines.exists())
+                self.assertEqual(InventoryBalance.objects.get(product=self.product).quantity, Decimal('3050'))
 
     def test_mixed_unit_cart_uses_base_threshold_and_independent_package_price(self, ready):
         from django.http import QueryDict

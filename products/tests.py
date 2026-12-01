@@ -1,3 +1,4 @@
+from datetime import date
 from decimal import Decimal
 import importlib
 from io import BytesIO
@@ -14,10 +15,12 @@ from django.urls import reverse
 from PIL import Image
 
 from audit.models import AuditLog
+from billing.models import BillingDocument, BillingLineItem
+from customers.models import Customer
 from products.forms import ProductForm
 from products.models import Product, ProductCategory, UnitOfMeasure
-from products.services import ProductUnitTransitionService
-from inventory.models import InventoryBalance, Purchase, PurchaseLine, StockMovement, Supplier
+from products.services import ProductUnitTransitionError, ProductUnitTransitionService
+from inventory.models import Cart, CartLine, InventoryBalance, Purchase, PurchaseLine, StockMovement, Supplier
 from users.models import Organization, UserAccessProfile
 
 
@@ -338,16 +341,22 @@ class ProductUnitSuccessorTests(TestCase):
             organization=self.organization, tenant=self.organization, name='CAT6 Cable', sku='CAT6-M',
             catalog_category=self.category, sales_unit=self.meter, measure_unit=self.meter.label,
             buying_price=Decimal('700'), selling_price=Decimal('2000'),
-            quantity=Decimal('10'), stock=10, track_stock=True,
+            quantity=Decimal('0'), stock=0, track_stock=True,
         )
         InventoryBalance.objects.create(
             organization=self.organization, tenant=self.organization, product=self.source,
-            quantity=Decimal('10'), average_cost=Decimal('700'),
+            quantity=Decimal('0'), average_cost=Decimal('700'),
         )
         self.movement = StockMovement.objects.create(
             organization=self.organization, tenant=self.organization, product=self.source,
             movement_type=StockMovement.MovementType.OPENING, quantity=Decimal('10'),
             balance_after=Decimal('10'), unit_cost=Decimal('700'), created_by=self.manager,
+        )
+
+        StockMovement.objects.create(
+            organization=self.organization, tenant=self.organization, product=self.source,
+            movement_type=StockMovement.MovementType.ADJUSTMENT_OUT, quantity=Decimal('-10'),
+            balance_after=Decimal('0'), unit_cost=Decimal('700'), created_by=self.manager,
         )
 
     def values(self):
@@ -415,13 +424,80 @@ class ProductUnitSuccessorTests(TestCase):
         self.assertTrue(Product.objects.get(pk=self.source.pk).is_active)
         self.assertFalse(Product.objects.filter(tenant=self.organization, sku='CAT6-BOX').exists())
 
+    def test_replacement_requires_reconciled_stock(self):
+        InventoryBalance.objects.filter(product=self.source).update(quantity=1)
+        with self.assertRaisesMessage(ProductUnitTransitionError, 'Reconcile stock to zero'):
+            ProductUnitTransitionService.create_successor(
+                organization=self.organization, source_product_id=self.source.pk,
+                actor=self.manager, transition_key=uuid4(), values=self.values(),
+            )
+        self.source.refresh_from_db()
+        self.assertTrue(self.source.is_active)
+        self.assertFalse(Product.objects.filter(tenant=self.organization, sku='CAT6-BOX').exists())
+
+    def test_draft_purchase_blocks_replacement(self):
+        supplier = Supplier.objects.create(tenant=self.organization, company_name='Cable supplier')
+        purchase = Purchase.objects.create(
+            tenant=self.organization, supplier=supplier, reference_number='DRAFT-CABLE',
+            purchase_date=date(2026, 1, 1), created_by=self.manager,
+        )
+        PurchaseLine.objects.create(purchase=purchase, product=self.source, quantity=1, unit_cost=700)
+        with self.assertRaisesMessage(ProductUnitTransitionError, 'Resolve draft purchases'):
+            ProductUnitTransitionService.create_successor(
+                organization=self.organization, source_product_id=self.source.pk,
+                actor=self.manager, transition_key=uuid4(), values=self.values(),
+            )
+        self.source.refresh_from_db()
+        self.assertTrue(self.source.is_active)
+
+    def test_draft_cart_and_active_billing_documents_block_replacement(self):
+        cart = Cart.objects.create(tenant=self.organization, created_by=self.manager)
+        CartLine.objects.create(cart=cart, product=self.source, quantity=1, unit_price=2000)
+        customer = Customer.objects.create(tenant=self.organization, name='Cable buyer')
+        for document_type, status in (
+            (BillingDocument.DocumentType.INVOICE, BillingDocument.Status.ISSUED),
+            (BillingDocument.DocumentType.QUOTATION, BillingDocument.Status.ACCEPTED),
+        ):
+            document = BillingDocument.objects.create(
+                tenant=self.organization, customer=customer, document_type=document_type, number=document_type,
+                issue_date=date(2026, 1, 1), status=status,
+            )
+            BillingLineItem.objects.bulk_create([
+                BillingLineItem(tenant=self.organization, organization=self.organization, product=self.source,
+                                document=document, quantity=1, unit_price=2000),
+            ])
+            with self.subTest(document_type=document_type):
+                with self.assertRaisesMessage(ProductUnitTransitionError, 'Resolve active quotations and open invoices'):
+                    ProductUnitTransitionService.create_successor(
+                        organization=self.organization, source_product_id=self.source.pk,
+                        actor=self.manager, transition_key=uuid4(), values=self.values(),
+                    )
+                BillingDocument.objects.filter(pk=document.pk).update(status=BillingDocument.Status.CANCELLED)
+        with self.assertRaisesMessage(ProductUnitTransitionError, 'Resolve draft carts'):
+            ProductUnitTransitionService.create_successor(
+                organization=self.organization, source_product_id=self.source.pk,
+                actor=self.manager, transition_key=uuid4(), values=self.values(),
+            )
+
+    def test_selling_units_and_replacement_are_reached_from_edit_product(self):
+        self.client.force_login(self.manager)
+        packaging_url = reverse('product-packaging', args=[self.source.pk])
+        replacement_url = reverse('product-unit-successor', args=[self.source.pk])
+        edit = self.client.get(reverse('product-update', args=[self.source.pk]))
+        self.assertContains(edit, 'Manage selling units')
+        self.assertContains(edit, packaging_url)
+        self.assertContains(edit, replacement_url)
+        detail = self.client.get(reverse('product-detail', args=[self.source.pk]))
+        self.assertNotContains(detail, packaging_url)
+        self.assertNotContains(detail, replacement_url)
+
     def test_manager_can_use_guided_successor_page(self):
         self.client.login(username='unit-manager', password='pass')
         url = reverse('product-unit-successor', args=[self.source.pk])
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'No automatic conversion')
-        self.assertContains(response, '10 m')
+        self.assertContains(response, 'Before replacing this product')
+        self.assertFalse(response.context['blockers'])
 
         data = {
             'name': 'CAT6 Cable Box', 'sku': 'CAT6-BOX',

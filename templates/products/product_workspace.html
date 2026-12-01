@@ -48,6 +48,19 @@
             <span class="cell-error" role="alert"></span>
           </div>
         {% endfor %}
+        {% if second_unit_toggle %}
+          <div class="product-detail-section">
+            <div class="detail-field">
+              <label>{{ second_unit_toggle }} {{ second_unit_toggle.label }}</label>
+              <span class="cell-error" role="alert"></span>
+            </div>
+            <div class="product-detail-panel" data-second-unit-fields hidden>
+              {% for field in second_unit_fields %}
+                <div class="detail-field"><label>{{ field.label }}</label>{{ field }}<span class="cell-error" role="alert"></span></div>
+              {% endfor %}
+            </div>
+          </div>
+        {% endif %}
         <details class="product-detail-section"><summary>Wholesale settings</summary><div class="product-detail-panel">
           {% for field in wholesale_fields %}
             <div class="detail-field" data-detail="{{ field.name }}"><label>{{ field.label }}{% if field.field.required %} *{% endif %}</label>{{ field }}<span class="cell-error" role="alert"></span></div>

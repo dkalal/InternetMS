@@ -594,7 +594,7 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
                 args = (expand_fields(args[0], 'container_payload'), *args[1:])
             elif 'data' in kwargs:
                 kwargs['data'] = expand_fields(kwargs['data'], 'container_payload')
-        except ValidationError as exc:
+        except forms.ValidationError as exc:
             self.transport_error = str(exc)
         self.sale_pricing_category = sale_pricing_category
         self.cart = cart
@@ -692,7 +692,7 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
                     if name.startswith('container_') and cleaned.get(name)]
                 validate_selection(organization=self.organization, line=self.instance,
                     selections=self.selected_containers, used=used)
-            except (ValidationError, ValueError) as exc:
+            except (forms.ValidationError, ValueError) as exc:
                 self.add_error(None, str(exc))
         if quantity <= 0:
             self.add_error(
