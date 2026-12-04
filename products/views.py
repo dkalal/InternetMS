@@ -491,6 +491,9 @@ def product_packaging(request, pk):
     target = None
     for package in packages:
         bound = action in {'prices', 'retire'} and request.POST.get('packaging_id') == str(package.pk)
+        if not package.is_active and not bound:
+            retired_packages.append(package)
+            continue
         form = PackagePriceForm(request.POST if bound and action == 'prices' else None, prefix=f'price_{package.pk}',
             initial={name: getattr(package, name) for name in PackagePriceForm.base_fields})
         if package.is_active:
@@ -499,21 +502,22 @@ def product_packaging(request, pk):
             retired_packages.append(package)
         if bound:
             target = (package, form)
+    operation_errors = []
     if request.method == 'POST':
         error_form = configuration if action == 'configure' else target[1] if target else activation
         try:
             changed = False
             if action == 'configure' and configuration.is_valid():
-        if not package.is_active and not bound:
-            retired_packages.append(package)
-            continue
                 policy.PackagingService.configure(organization=organization, actor=request.user, product_id=product.pk,
                     unit_id=configuration.cleaned_data['unit'].pk, factor=configuration.cleaned_data['factor'],
                     prices={name: configuration.cleaned_data[name] for name in policy.PACKAGE_PRICE_FIELDS},
                     wholesale_min_packs=configuration.cleaned_data['wholesale_min_packs'], support_session=support)
                 changed = True
             elif action == 'prices' and target and target[1].is_valid():
-    operation_errors = []
+                price_form = target[1]
+                minimum = {}
+                if price_form.add_prefix('wholesale_min_packs') in request.POST:
+                    minimum['wholesale_min_packs'] = price_form.cleaned_data['wholesale_min_packs']
                 policy.PackagingService.update_prices(organization=organization, actor=request.user, product_id=product.pk,
                     packaging_id=target[0].pk, prices={name: price_form.cleaned_data[name] for name in policy.PACKAGE_PRICE_FIELDS},
                     support_session=support, **minimum)
@@ -525,10 +529,6 @@ def product_packaging(request, pk):
             elif action in {'activate', 'disable', 'prepare'} and activation.is_valid():
                 values = activation.cleaned_data
                 if action == 'prepare':
-                price_form = target[1]
-                minimum = {}
-                if price_form.add_prefix('wholesale_min_packs') in request.POST:
-                    minimum['wholesale_min_packs'] = price_form.cleaned_data['wholesale_min_packs']
                     prepare_existing_balance(organization=organization, actor=request.user, product_id=product.pk,
                         expected_quantity=values['expected_quantity'], expected_average_cost=values['expected_average_cost'],
                         reason=values['reason'], support_session=support)
