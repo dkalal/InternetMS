@@ -7,7 +7,7 @@
       <a class="jims-module-link" href="{% url 'product-list' %}" {% if "product-" in request.resolver_match.url_name or "category_" in request.resolver_match.url_name %}aria-current="page"{% endif %}>
         {% include "components/icons/tags.html" only %}<span>Catalog</span>
       </a>
-      <a class="jims-module-link" href="{% url 'inventory:stock_list' %}" {% if "stock_" in request.resolver_match.url_name %}aria-current="page"{% endif %}>
+      <a class="jims-module-link" href="{% url 'inventory:stock_list' %}" {% if "stock_" in request.resolver_match.url_name or request.resolver_match.url_name == "packaging_containers" %}aria-current="page"{% endif %}>
         {% include "components/icons/boxes.html" only %}<span>Stock</span>
       </a>
       <a class="jims-module-link" href="{% url 'inventory:movement_list' %}" {% if request.resolver_match.url_name == "movement_list" %}aria-current="page"{% endif %}>

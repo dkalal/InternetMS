@@ -950,6 +950,14 @@
     var pos = document.querySelector("[data-pos]");
     if (pos) {
       var formatter = new Intl.NumberFormat("en-TZ", { maximumFractionDigits: 2 });
+      function catalogActionUrl(action) {
+        var target = new URL(action, window.location.href);
+        var filters = new URLSearchParams(window.location.search);
+        ["q", "category"].forEach(function (name) {
+          if (filters.has(name)) target.searchParams.set(name, filters.get(name));
+        });
+        return target.href;
+      }
       var workspace = pos.querySelector(".pos-workspace");
       function measureWorkspace() {
         if (workspace) workspace.style.setProperty("--pos-workspace-top", workspace.getBoundingClientRect().top + "px");
@@ -1096,19 +1104,23 @@
         });
 
         pos.querySelectorAll("[data-pos-product-card]").forEach(function (card) {
-          var productId = card.dataset.posProductCard;
-          var line = (data.lines || []).find(function (item) { return String(item.product_id) === String(productId); });
+          var quote = (data.catalog_prices || {})[card.dataset.posProductCard];
+          if (!quote) return;
           var quantity = card.querySelector("[data-pos-card-quantity]");
-          var price = card.querySelector("[data-pos-card-price]");
-          var priceLabel = card.querySelector("[data-pos-card-price-label]");
-          if (quantity) {
-            quantity.classList.toggle("hidden", !line);
-            quantity.textContent = line ? "In cart: " + quantityFormatter.format(number(line.quantity)) : "";
-          }
-          if (price && line) price.textContent = formatter.format(number(line.unit_price));
-          if (priceLabel && line) {
-            var pricingLabels = { wholesale: "Wholesale", technician: "Technician", standard: "Standard", retail: "Legacy retail" };
-            priceLabel.textContent = pricingLabels[line.pricing_mode] || "Transaction price";
+          var inCart = number(quote.quantity) > 0;
+          quantity.classList.toggle("hidden", !inCart);
+          quantity.querySelector("[data-pos-card-count]").textContent = quantityFormatter.format(number(quote.quantity));
+          card.querySelector("[data-pos-card-price]").textContent = formatter.format(number(quote.price));
+          card.querySelector("[data-pos-card-price-label]").textContent = quote.label;
+          card.querySelector("[data-pos-price-warning]").hidden = quote.ready;
+          var blocked = card.querySelector("[data-pos-price-blocked]");
+          var action = card.querySelector("[data-pos-price-action]");
+          var serialChoice = card.querySelector("[data-pos-serial-choice]");
+          if (blocked) blocked.hidden = quote.ready;
+          if (action) action.classList.toggle("hidden", !quote.ready);
+          if (serialChoice) {
+            if (quote.serial_url) serialChoice.href = quote.serial_url;
+            else serialChoice.removeAttribute("href");
           }
         });
         syncCartTotals();
@@ -1144,7 +1156,7 @@
         detailsForm.querySelectorAll("[data-pos-field-error]").forEach(function (node) { node.remove(); });
         detailsForm.querySelectorAll("[aria-invalid='true']").forEach(function (node) { node.removeAttribute("aria-invalid"); });
         var token = detailsForm.querySelector("input[name='csrfmiddlewaretoken']");
-        fetch(detailsForm.action || window.location.href, {
+        fetch(catalogActionUrl(detailsForm.action || window.location.href), {
           method: "POST",
           body: new FormData(detailsForm),
           credentials: "same-origin",
@@ -1238,7 +1250,7 @@
         error.hidden = true;
         error.textContent = "";
         if (button) button.disabled = true;
-        fetch(form.action, {
+        fetch(catalogActionUrl(form.action), {
           method: "POST", body: new FormData(form), credentials: "same-origin",
           headers: { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest", "X-CSRFToken": token ? token.value : "" }
         }).then(function (response) {
@@ -1272,7 +1284,7 @@
         if (button && button.disabled) return;
         if (button) button.disabled = true;
         var token = form.querySelector("input[name='csrfmiddlewaretoken']");
-        fetch(form.action, {
+        fetch(catalogActionUrl(form.action), {
           method: "POST",
           body: new FormData(form),
           credentials: "same-origin",

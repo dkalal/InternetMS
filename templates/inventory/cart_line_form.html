@@ -48,9 +48,14 @@
             {% include "components/form_field.html" with field=form.quantity %}
             {% include "components/form_field.html" with field=form.discount_amount %}
           </div>
+          <button type="submit" name="review_selling_unit" value="1" formnovalidate data-review-selling-unit class="jims-btn jims-btn-secondary">Show pieces for this unit</button>
           <fieldset class="min-w-0 space-y-3 rounded-xl border border-slate-200 p-4">
             <legend class="px-1 text-sm font-semibold text-slate-950">Physical pieces</legend>
-            <p class="text-sm text-slate-600">Enter each piece in {{ selected_product.get_measure_unit_display }}. A full package needs one intact sealed piece.</p>
+            {% if form.selected_pack_label %}
+              <p class="text-sm text-slate-600" data-selected-piece-unit>Choose one unopened {{ form.selected_pack_label }} for each pack you sell.</p>
+            {% elif not form.selected_selling_unit %}
+              <p class="text-sm text-slate-600" data-selected-piece-unit>Enter how much to take from each piece in {{ selected_product.get_measure_unit_display }}.</p>
+            {% endif %}
             {% if form.suggested_pieces %}<p class="rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-900" role="status">Review the suggested pieces, then save when ready.</p>{% endif %}
             <p class="text-sm font-medium tabular-nums text-slate-800" data-piece-progress role="status" hidden></p>
             {{ form.piece_factors|json_script:"cart-piece-factors" }}
@@ -58,7 +63,11 @@
               {% for field in form.container_fields %}
                 <div class="min-w-0 rounded-lg bg-slate-50 p-3">{% include "components/form_field.html" with field=field %}</div>
               {% empty %}
-                <p class="text-sm text-slate-600">No eligible physical pieces are available.</p>
+                {% if form.selected_pack_label %}
+                  <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-950" role="status">No unopened {{ form.selected_pack_label }} is in stock. Receive that pack size to sell it whole, or choose {{ selected_product.get_measure_unit_display }} to sell a cut or loose quantity.</p>
+                {% else %}
+                  <p class="text-sm text-slate-600" role="status">No pieces are available for this selling unit. Choose another unit or review stock.</p>
+                {% endif %}
               {% endfor %}
             </div>
           </fieldset>
@@ -110,7 +119,7 @@
     </div>
     <div class="jims-form-actions">
       <a href="{% if cart.pk %}{% url 'inventory:cart_detail' cart.pk %}{% else %}{% url 'inventory:cart_workspace' workspace_token %}{% endif %}" class="jims-btn jims-btn-secondary">Cancel</a>
-      <button type="submit" class="jims-btn jims-btn-primary" data-loading-label="Saving…">{% if line %}Update cart item{% else %}Add to cart{% endif %}</button>
+      <button type="submit" class="jims-btn jims-btn-primary" data-loading-label="Saving…" {% if selected_product.packaging_enabled and not form.container_fields %}disabled{% endif %}>{% if line %}Update cart item{% else %}Add to cart{% endif %}</button>
       {% if selected_product.packaging_enabled and form.container_fields %}
         <button type="submit" name="suggest_pieces" value="1" formnovalidate class="jims-btn jims-btn-secondary" data-loading-label="Finding pieces…">Suggest pieces</button>
       {% endif %}

@@ -452,7 +452,9 @@ def product_packaging(request, pk):
     from . import packaging as policy
     from inventory.models import InventoryBalance
     from inventory.packaging import PackagingActivationService, prepare_existing_balance
-    from inventory.packaging_forms import PackageConfigurationForm, PackagePriceForm, ActivationForm, CountedContainers
+    from inventory.packaging_forms import (
+        ActivationForm, CountedContainers, PackageConfigurationForm, PackagePriceForm, packaging_admin_errors,
+    )
     organization = require_organization(request)
     support = getattr(request, 'support_access', None)
     policy.authorize(organization=organization, actor=request.user, support_session=support)
@@ -464,27 +466,37 @@ def product_packaging(request, pk):
     balance = InventoryBalance.objects.filter(tenant=organization, product=product).first()
     quantity = balance.quantity if balance else product.quantity
     average = balance.average_cost if balance else product.buying_price
-    activation = ActivationForm(request.POST if request.method == 'POST' and action != 'configure' else None, prefix='activation',
+    activation = ActivationForm(request.POST if action in {'activate', 'disable', 'prepare'} else None, prefix='activation',
         initial={'expected_quantity': quantity, 'expected_average_cost': average, 'expected_version': product.packaging_version})
     from inventory.packaging_transport import expand_fields
     transport_error = None
     counted_data = request.POST if action == 'activate' else None
     try:
         counted_data = expand_fields(counted_data, 'counted_payload')
-    except ValidationError as exc:
-        transport_error = str(exc)
+    except ValidationError:
+        transport_error = 'The count is incomplete or too large. Check the rows you entered and try again.'
     packages = list(product.packaging_definitions.filter(tenant=organization).select_related('unit').order_by('-version'))
-    counted = CountedContainers(counted_data, prefix='counted', form_kwargs={'organization': organization, 'product': product, 'packages': packages})
+    counted = CountedContainers(
+        counted_data, prefix='counted', form_kwargs={'organization': organization, 'product': product, 'packages': packages},
+        error_messages={
+            'missing_management_form': 'The count is missing some details. Reload the page and try again.',
+            'too_many_forms': 'Enter no more than %(num)s packs or pieces.',
+        },
+    )
     if transport_error:
         activation.is_valid()
         activation.add_error(None, transport_error)
-    price_forms = []
+    active_price_forms = []
+    retired_packages = []
     target = None
     for package in packages:
         bound = action in {'prices', 'retire'} and request.POST.get('packaging_id') == str(package.pk)
         form = PackagePriceForm(request.POST if bound and action == 'prices' else None, prefix=f'price_{package.pk}',
             initial={name: getattr(package, name) for name in PackagePriceForm.base_fields})
-        price_forms.append((package, form))
+        if package.is_active:
+            active_price_forms.append((package, form))
+        else:
+            retired_packages.append(package)
         if bound:
             target = (package, form)
     if request.method == 'POST':
@@ -492,13 +504,19 @@ def product_packaging(request, pk):
         try:
             changed = False
             if action == 'configure' and configuration.is_valid():
+        if not package.is_active and not bound:
+            retired_packages.append(package)
+            continue
                 policy.PackagingService.configure(organization=organization, actor=request.user, product_id=product.pk,
                     unit_id=configuration.cleaned_data['unit'].pk, factor=configuration.cleaned_data['factor'],
-                    prices={name: configuration.cleaned_data[name] for name in PackagePriceForm.base_fields}, support_session=support)
+                    prices={name: configuration.cleaned_data[name] for name in policy.PACKAGE_PRICE_FIELDS},
+                    wholesale_min_packs=configuration.cleaned_data['wholesale_min_packs'], support_session=support)
                 changed = True
             elif action == 'prices' and target and target[1].is_valid():
+    operation_errors = []
                 policy.PackagingService.update_prices(organization=organization, actor=request.user, product_id=product.pk,
-                    packaging_id=target[0].pk, prices=target[1].cleaned_data, support_session=support)
+                    packaging_id=target[0].pk, prices={name: price_form.cleaned_data[name] for name in policy.PACKAGE_PRICE_FIELDS},
+                    support_session=support, **minimum)
                 changed = True
             elif action == 'retire' and target:
                 policy.PackagingService.retire(organization=organization, actor=request.user, product_id=product.pk,
@@ -507,6 +525,10 @@ def product_packaging(request, pk):
             elif action in {'activate', 'disable', 'prepare'} and activation.is_valid():
                 values = activation.cleaned_data
                 if action == 'prepare':
+                price_form = target[1]
+                minimum = {}
+                if price_form.add_prefix('wholesale_min_packs') in request.POST:
+                    minimum['wholesale_min_packs'] = price_form.cleaned_data['wholesale_min_packs']
                     prepare_existing_balance(organization=organization, actor=request.user, product_id=product.pk,
                         expected_quantity=values['expected_quantity'], expected_average_cost=values['expected_average_cost'],
                         reason=values['reason'], support_session=support)
@@ -523,13 +545,24 @@ def product_packaging(request, pk):
                         enabled=action == 'activate', containers=rows, support_session=support, **values)
                     changed = True
             elif action not in {'configure', 'prices', 'retire', 'activate', 'disable', 'prepare'} or action in {'prices', 'retire'} and not target:
-                raise policy.PackagingError('Choose a valid packaging action for this product.')
+                operation_errors.append('Choose an available action for this product.')
             if changed:
-                messages.success(request, 'Packaging action recorded. Existing transaction history and base unit are preserved.')
+                messages.success(request, {
+                    'configure': 'Pack added.',
+                    'prices': 'Pack prices saved.',
+                    'retire': 'This pack is no longer available for new transactions.',
+                    'prepare': 'Stock confirmed. You can now enter your pack count.',
+                    'activate': 'Pack sales are on.',
+                    'disable': 'Pack sales are off.',
+                }[action])
                 return redirect('product-packaging', pk=product.pk)
         except ValidationError as exc:
-            error_form.is_valid()
-            error_form.add_error(None, str(exc))
+            friendly_errors = packaging_admin_errors(exc)
+            if error_form.is_bound:
+                error_form.add_error(None, ValidationError(friendly_errors))
+            else:
+                operation_errors.extend(friendly_errors)
     return render(request, 'products/product_packaging.html', {'product': product, 'configuration': configuration,
-        'activation': activation, 'counted': counted, 'price_forms': price_forms, 'base_quantity': quantity,
-        'average_cost': average, 'workflow_ready': policy.workflows_ready(), 'needs_balance_preparation': balance is None and quantity > 0})
+        'activation': activation, 'counted': counted, 'active_price_forms': active_price_forms,
+        'retired_packages': retired_packages, 'base_quantity': quantity, 'operation_errors': operation_errors,
+        'workflow_ready': policy.workflows_ready(), 'needs_balance_preparation': balance is None and quantity > 0})

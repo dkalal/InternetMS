@@ -522,7 +522,7 @@ class CartForm(TenantFormMixin, forms.ModelForm):
         fields = ['customer', 'walk_in_name', 'shipping_address', 'sale_pricing_category', 'discount_amount', 'tax_rate', 'notes']
         widgets = {'notes': forms.Textarea(attrs={'rows': 4, 'placeholder': 'Example: Parcel received at the office by Asha Juma, +255 712 345 678.'})}
         help_texts = {
-            'customer': 'Leave blank for a walk-in customer.',
+            # 'customer': 'Leave blank for a walk-in customer.',
             'walk_in_name': 'Optional name to print when no customer record is selected.',
             'shipping_address': 'Optional delivery address for this walk-in sale only. Leave blank for collection.',
             'sale_pricing_category': 'Customer category is automatic unless an authorized override is selected.',
@@ -541,13 +541,16 @@ class CartForm(TenantFormMixin, forms.ModelForm):
         self.membership = membership
         super().__init__(*args, organization=organization, **kwargs)
         self.fields['sale_pricing_category'].label = 'Customer category'
+        self.fields['sale_pricing_category'].help_text = (
+            'Prices follow the customer category. For pack sales, wholesale also requires the minimum stock quantity.'
+        )
         self.fields['customer'].queryset = Customer.objects.filter(tenant=organization, status=Customer.Status.ACTIVE)
         self.fields['customer'].required = False
-        if self.instance.sale_pricing_category != Cart.SalePricingCategory.LEGACY_RETAIL:
-            self.fields['sale_pricing_category'].choices = [
-                choice for choice in Cart.SalePricingCategory.choices
-                if choice[0] != Cart.SalePricingCategory.LEGACY_RETAIL
-            ]
+        self.fields['sale_pricing_category'].choices = [
+            (category, 'Original sale pricing' if category == Cart.SalePricingCategory.LEGACY_RETAIL else label)
+            for category, label in Cart.SalePricingCategory.choices
+            if category != Cart.SalePricingCategory.LEGACY_RETAIL or self.instance.sale_pricing_category == category
+        ]
         can_price = has_tenant_permission(membership.user, organization, PermissionCode.CART_PRICING_OVERRIDE, membership=membership) if membership else False
         can_discount = has_tenant_permission(membership.user, organization, PermissionCode.CART_DISCOUNT_APPLY, membership=membership) if membership else False
         can_edit_tax = has_tenant_permission(membership.user, organization, PermissionCode.CART_TAX_RATE_EDIT, membership=membership) if membership else False
@@ -666,6 +669,8 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
             ]
         self.container_fields = []
         self.piece_factors = {'': '1'}
+        self.selected_pack_label = ''
+        self.selected_selling_unit = ''
         self.suggested_pieces = False
         self.fields['quantity'].label = 'New total quantity' if self.instance.pk else 'Quantity to add'
         self.fields['discount_amount'].label = 'Item discount (TZS)'
@@ -675,29 +680,41 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
             from .packaging_receipts import packaging_options
 
             product = self.selected_product
-            options = packaging_options(product)
-            self.piece_factors.update({str(option['id']): option['factor'] for option in options})
+            options = {str(option['id']): option for option in packaging_options(product)}
             choices = [('', product.get_measure_unit_display())]
-            choices.extend((str(option['id']), option['label']) for option in options)
+            self.piece_factors.update({key: option['factor'] for key, option in options.items()})
+            choices.extend((key, option['label']) for key, option in options.items())
             saved_package = self.instance.packaging_id if self.instance.product_id == product.pk else None
             if saved_package and str(saved_package) not in self.piece_factors:
                 choices.append((str(saved_package), f'{self.instance.selected_unit_snapshot} (unavailable)'))
             self.fields['sale_packaging'].choices = choices
             self.fields['sale_configuration'].initial = product.packaging_version
-            self.fields['sale_packaging'].initial = str(saved_package or self.initial.get('sale_packaging') or '')
-            saved = dict(self.instance.container_selections.values_list('container_id', 'base_quantity')) if self.instance.pk else {}
-            base_line = SimpleNamespace(product_id=product.pk, packaging_id=None)
+            initial_package = str(self.initial.get('sale_packaging', saved_package) or '')
+            self.fields['sale_packaging'].initial = initial_package
+            self.selected_selling_unit = str(self.data.get('sale_packaging', '') if self.is_bound else initial_package)
+            selected_pack = options.get(self.selected_selling_unit)
+            saved = dict(self.instance.container_selections.values_list('container_id', 'base_quantity')) if (
+                self.instance.pk and self.selected_selling_unit == str(saved_package or '')
+            ) else {}
             self.piece_usage = self._piece_usage(product)
-            containers = eligible_containers(organization=organization, line=base_line)
             self.container_ids = []
-            # Keep eligible saved pieces visible even if stock received later
-            # has moved them outside the default review window.
-            saved_containers = list(containers.filter(pk__in=saved))
-            first_containers = containers.exclude(pk__in=saved)[:2000 - len(saved_containers)]
+            saved_containers, first_containers = (), ()
+            if selected_pack or not self.selected_selling_unit:
+                preview_line = SimpleNamespace(product_id=product.pk, packaging_id=selected_pack['id'] if selected_pack else None,
+                                               unit_factor=Decimal(selected_pack['factor']) if selected_pack else Decimal('1'))
+                containers = eligible_containers(organization=organization, line=preview_line)
+                if selected_pack:
+                    self.selected_pack_label = selected_pack['label']
+                    containers = containers.exclude(pk__in=self.piece_usage)
+                # Keep eligible saved pieces even when outside the default review window.
+                saved_containers = list(containers.filter(pk__in=saved))
+                first_containers = containers.exclude(pk__in=saved)[:2000 - len(saved_containers)]
             for container in [*saved_containers, *first_containers]:
+                available = max(Decimal('0'), container.remaining_quantity - self.piece_usage.get(container.pk, 0))
+                if not available:
+                    continue
                 self.container_ids.append(container.pk)
                 name = f'container_{container.pk}'
-                available = max(Decimal('0'), container.remaining_quantity - self.piece_usage.get(container.pk, 0))
                 self.fields[name] = forms.DecimalField(required=False, decimal_places=0, min_value=0,
                     max_value=available, initial=saved.get(container.pk),
                     widget=CompactDecimalInput(attrs={'class': INPUT_CLASSES, 'inputmode': 'numeric',
@@ -721,6 +738,7 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
         )
         self.fields['discount_amount'].disabled = not can_discount
         if not can_discount:
+            self.initial['discount_amount'] = self.instance.discount_amount
             self.fields['discount_amount'].help_text = 'Administrator controlled.'
 
     def _piece_usage(self, product):
@@ -775,7 +793,7 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
             self.add_error(None, self.transport_error)
         if self.is_bound and any(name.startswith('container_') and name != 'container_payload' and name not in self.fields
                 and self.data.get(name) not in ('', '0', '0.0', '0.00', '0.000000') for name in self.data):
-            self.add_error(None, 'A selected physical piece is unavailable in this product/tenant. Review selections.')
+            self.add_error(None, 'A selected physical piece is unavailable for this selling unit. Review the available pieces.')
         product = cleaned.get('product')
         quantity = cleaned.get('quantity') or Decimal('0.00')
         discount = cleaned.get('discount_amount') or Decimal('0.00')

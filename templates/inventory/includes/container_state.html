@@ -1,0 +1,13 @@
+{% with label=container.get_state_display %}
+  {% if container.state == 'sealed' %}
+    {% include "components/status_badge.html" with value="available" label=label only %}
+  {% elif container.state == 'opened' %}
+    {% include "components/status_badge.html" with value="pending" label=label only %}
+  {% elif container.state == 'returned_piece' or container.state == 'returned_full' %}
+    {% include "components/status_badge.html" with value="transferred" label=label only %}
+  {% elif container.state == 'written_off' %}
+    {% include "components/status_badge.html" with value="lost" label=label only %}
+  {% else %}
+    {% include "components/status_badge.html" with value=container.state label=label only %}
+  {% endif %}
+{% endwith %}

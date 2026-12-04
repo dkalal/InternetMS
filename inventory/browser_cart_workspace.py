@@ -172,6 +172,7 @@ class PackagingCartBrowserChecks(ReceiptFixture, CartBrowser, StaticLiveServerTe
             expect(page.locator('[data-piece-progress]')).to_have_text('25 of 25 base units allocated.')
             page.set_viewport_size({'width': 390, 'height': 844})
             page.get_by_label('Selling unit').select_option(str(self.package.pk))
+            expect(page.locator('[data-selected-piece-unit]')).to_contain_text('Choose one unopened')
             page.get_by_label('New total quantity').fill('0.2')
             expect(page.locator('[data-piece-progress]')).to_have_text(
                 'Enter a whole quantity to see how many base units to allocate.'

@@ -590,6 +590,8 @@ class InventoryService:
 
 
 class CartService:
+    PACK_PRICE_REVIEW_MESSAGE = 'A pack sale price has changed. Update the cart prices and review the new total before continuing.'
+
     @staticmethod
     def _line_snapshot(line):
         if line is None:
@@ -608,7 +610,7 @@ class CartService:
 
     @classmethod
     @transaction.atomic
-    def save_details(cls, *, organization, cart_id, data, actor, membership):
+    def save_details(cls, *, organization, cart_id, data, actor, membership, require_reviewed_pack_prices=False):
         from .cart_lifecycle import visible_carts
         from .forms import CartForm
         cart = visible_carts(organization=organization, actor=actor, membership=membership).select_for_update().filter(
@@ -623,7 +625,7 @@ class CartService:
         changed = form.has_changed()
         old_prices = list(cart.lines.values('id', 'unit_price'))
         cart = form.save()
-        cls.refresh_cart_prices(cart=cart)
+        cls.refresh_cart_prices(cart=cart, require_reviewed_pack_prices=require_reviewed_pack_prices)
         from billing.services import BillingService
         BillingService.compute_totals(tax_rate=cart.tax_rate, line_items=list(cart.lines.select_related('product')),
                                       discount_amount=cart.discount_amount)
@@ -955,57 +957,75 @@ class CartService:
         sale_pricing_category: str = Cart.SalePricingCategory.LEGACY_RETAIL,
         packaging=None, aggregate_base_quantity=None,
     ):
-        """Return the authoritative explicit-category POS price and audit mode.
+        """Return the POS price and the tier actually applied."""
+        from products.pricing import catalog_sale_price, resolve_sale_category
 
-        The legacy/standard POS quantity break remains for backward compatibility;
-        Technician pricing is never inferred from a logged-in user's role.
-        """
         tier_quantity = aggregate_base_quantity if aggregate_base_quantity is not None else quantity
-        category = sale_pricing_category
-        if category == Cart.SalePricingCategory.CUSTOMER_TIER:
-            category = customer.default_sale_pricing_category if customer else Product.PricingMode.STANDARD
+        category = resolve_sale_category(product=product, category=sale_pricing_category, customer=customer)
         if category == Cart.SalePricingCategory.LEGACY_RETAIL:
-            qualifies_for_wholesale = (
-                product.allow_wholesale and product.wholesale_price is not None
-                and tier_quantity >= product.wholesale_min_quantity
-            )
-            if qualifies_for_wholesale:
+            # Preserve the quantity break on older carts for ordinary items.
+            if product.allow_wholesale and product.wholesale_price is not None and tier_quantity >= product.wholesale_min_quantity:
                 category = Product.PricingMode.WHOLESALE
-            else:
-                category = Product.PricingMode.RETAIL
-        unit_price = money(packaging.price_for_sale_category(sale_pricing_category=category, base_quantity=tier_quantity)
-                           if packaging else product.price_for_sale_category(sale_pricing_category=category, quantity=tier_quantity))
-        if category == Product.PricingMode.WHOLESALE and (packaging.wholesale_price if packaging else product.wholesale_price) is not None and unit_price == money(packaging.wholesale_price if packaging else product.wholesale_price):
-            mode = BillingLineItem.PricingMode.WHOLESALE
-        elif category == Product.PricingMode.WHOLESALE:
-            mode = BillingLineItem.PricingMode.STANDARD
-        elif category == Product.PricingMode.TECHNICIAN:
-            mode = BillingLineItem.PricingMode.TECHNICIAN
-        elif category == Product.PricingMode.STANDARD:
-            mode = BillingLineItem.PricingMode.STANDARD
-        else:
-            mode = BillingLineItem.PricingMode.RETAIL
-        return unit_price, mode
+        price, mode = catalog_sale_price(product=product, category=category, quantity=tier_quantity,
+                                         packaging=packaging, package_quantity=quantity)
+        return money(price), mode
 
     @classmethod
-    def refresh_cart_prices(cls, *, cart: Cart):
+    def quoted_line_prices(cls, *, cart, lines):
+        base_totals = {}
+        for line in lines:
+            base_totals[line.product_id] = base_totals.get(line.product_id, Decimal('0')) + (line.base_quantity or line.quantity)
+        return {
+            line.pk: cls.line_pricing(
+                product=line.product, quantity=line.quantity, customer=cart.customer,
+                sale_pricing_category=cart.sale_pricing_category, packaging=line.packaging,
+                aggregate_base_quantity=base_totals[line.product_id] if line.product.packaging_enabled else None,
+            )
+            for line in lines
+        }
+
+    @classmethod
+    def refresh_cart_prices(cls, *, cart: Cart, require_reviewed_pack_prices=False):
         """Keep the draft preview aligned with the price that checkout will issue."""
-        for line in cart.lines.select_related('product', 'packaging').all():
+        lines = list(cart.lines.select_related('product', 'packaging'))
+        prices = cls.quoted_line_prices(cart=cart, lines=lines)
+        for line in lines:
             if line.unit_factor is not None:
                 from .packaging_sales import validate_sale_line
                 validate_sale_line(organization=cart.tenant, line=line)
-            unit_price, _ = cls.line_pricing(
-                product=line.product, quantity=line.quantity, customer=cart.customer,
-                sale_pricing_category=cart.sale_pricing_category,
-                packaging=line.packaging,
-                aggregate_base_quantity=sum((other.base_quantity or other.quantity for other in cart.lines.filter(product_id=line.product_id)), Decimal('0')) if line.product.packaging_enabled else None,
-            )
+            unit_price, _ = prices[line.pk]
             if money(line.unit_price) != unit_price:
+                if require_reviewed_pack_prices and line.product.packaging_enabled:
+                    raise InventoryError(cls.PACK_PRICE_REVIEW_MESSAGE)
                 line.unit_price = unit_price
                 line.save(update_fields=['unit_price', 'updated_at'])
         from billing.services import BillingService
         BillingService._validate_product_cost_floors(organization=cart.tenant, actor=None,
-            line_items=list(cart.lines.select_related('product')), document_discount=cart.discount_amount)
+            line_items=lines, document_discount=cart.discount_amount)
+
+    @classmethod
+    @transaction.atomic
+    def update_draft_prices(cls, *, organization, cart_id, actor, membership):
+        from .cart_lifecycle import business_linked, visible_carts
+
+        cart = visible_carts(organization=organization, actor=actor, membership=membership).select_for_update().filter(
+            pk=cart_id, status=Cart.Status.DRAFT,
+        ).first()
+        if cart is None:
+            raise PermissionDenied('Draft cart unavailable.')
+        if business_linked(cart) or cart.converted_at:
+            raise InventoryError('This draft has unexpected business links. Ask a manager to review it.')
+
+        def prices():
+            return {str(pk): str(price) for pk, price in cart.lines.values_list('pk', 'unit_price')}
+
+        before = prices()
+        cls.refresh_cart_prices(cart=cart)
+        cls.validate_discount_authority(cart=cart, actor=actor, membership=membership)
+        after = prices()
+        if before != after:
+            cls.record_activity(cart=cart, actor=actor, membership=membership, kind='prices_updated',
+                                old_value={'prices': before}, new_value={'prices': after})
 
     @classmethod
     @transaction.atomic
@@ -1093,21 +1113,19 @@ class CartService:
         if cart.customer_id and cart.shipping_address.strip():
             raise InventoryError('A walk-in shipping address cannot be used with a registered customer.')
         cls.validate_restored(cart=cart)
-        lines = list(cart.lines.select_related('product').prefetch_related('serial_selections__stock_unit').order_by('id'))
+        lines = list(cart.lines.select_related('product', 'packaging').prefetch_related('serial_selections__stock_unit').order_by('id'))
         if not lines:
             raise InventoryError('Add at least one cart item before conversion.')
         customer = cart.customer or cls._walk_in_customer(organization=organization, label=cart.walk_in_name)
+        prices = cls.quoted_line_prices(cart=cart, lines=lines)
         inputs = []
         for line in lines:
             if line.product.tenant_id != organization.id or not line.product.is_active:
                 raise InventoryError('A cart product is unavailable.')
-            fixed_price, pricing_mode = cls.line_pricing(
-                product=line.product, quantity=line.quantity, customer=customer,
-                sale_pricing_category=cart.sale_pricing_category,
-                packaging=line.packaging,
-                aggregate_base_quantity=sum((other.base_quantity or other.quantity for other in cart.lines.filter(product_id=line.product_id)), Decimal('0')) if line.product.packaging_enabled else None,
-            )
+            fixed_price, pricing_mode = prices[line.pk]
             if money(line.unit_price) != fixed_price:
+                if line.product.packaging_enabled:
+                    raise InventoryError(cls.PACK_PRICE_REVIEW_MESSAGE)
                 line.unit_price = fixed_price
                 line.save(update_fields=['unit_price', 'updated_at'])
             if line.discount_amount < 0 or line.discount_amount > line.quantity * fixed_price:
@@ -1150,6 +1168,8 @@ class CartService:
         )
         document_lines = list(document.items.order_by('id'))
         for cart_line, document_line in zip(lines, document_lines):
+            if cart_line.product.packaging_enabled and document_line.unit_price != cart_line.unit_price:
+                raise InventoryError(cls.PACK_PRICE_REVIEW_MESSAGE)
             for selection in cart_line.serial_selections.all():
                 DocumentSerialSelection.objects.create(
                     organization=organization,

@@ -17,14 +17,17 @@ def _open_documents(product):
     from billing.models import BillingLineItem
     from .models import PurchaseLine
     if PurchaseLine.objects.unscoped().filter(product=product, purchase__status='draft').exists():
-        raise policy.PackagingError('Resolve draft purchases before changing packaging activation.')
+        raise policy.PackagingError('Resolve draft purchases before changing packaging activation.', code='open_purchases')
     if CartLine.objects.unscoped().filter(product=product, cart__status='draft').exists():
-        raise policy.PackagingError('Resolve open carts before changing packaging activation.')
+        raise policy.PackagingError('Resolve open carts before changing packaging activation.', code='open_carts')
     if BillingLineItem.objects.unscoped().filter(product=product).filter(
         document__document_type__in=['invoice', 'quotation'],
         document__status__in=['draft', 'sent', 'issued', 'partially_paid', 'accepted', 'approved'],
     ).exists():
-        raise policy.PackagingError('Resolve active quotations and unpaid invoices before changing packaging activation.')
+        raise policy.PackagingError(
+            'Resolve active quotations and unpaid invoices before changing packaging activation.',
+            code='open_sales',
+        )
 
 
 def _balance(product):
@@ -35,9 +38,15 @@ def _balance(product):
     average = balance.average_cost if balance else Decimal(product.buying_price)
     policy.whole_quantity(quantity, allow_zero=True)
     if balance is None and quantity:
-        raise policy.PackagingError('Initialize and audit the existing aggregate inventory balance before mapping physical containers.')
+        raise policy.PackagingError(
+            'Initialize and audit the existing aggregate inventory balance before mapping physical containers.',
+            code='prepare_balance',
+        )
     if Decimal(product.quantity) != quantity or Decimal(product.stock) != quantity:
-        raise policy.PackagingError('Reconcile inconsistent catalog and aggregate stock before activation.')
+        raise policy.PackagingError(
+            'Reconcile inconsistent catalog and aggregate stock before activation.',
+            code='stock_mismatch',
+        )
     return balance, quantity, average
 
 
@@ -73,25 +82,46 @@ class PackagingActivationService:
         prior = PackagingActivation.objects.unscoped().filter(tenant=organization, request_key=request_key).first()
         if prior:
             if prior.fingerprint != fingerprint:
-                raise policy.PackagingError('This retry key was already used for different reconciliation content.')
+                raise policy.PackagingError(
+                    'This retry key was already used for different reconciliation content.',
+                    code='stale_settings',
+                )
             return prior
         if product.packaging_version != expected_version:
-            raise policy.PackagingError('Packaging configuration changed. Review the count with the current version.')
+            raise policy.PackagingError(
+                'Packaging configuration changed. Review the count with the current version.',
+                code='stale_settings',
+            )
         if not policy.workflows_ready():
-            raise policy.PackagingError('Packaging activation is unavailable until receiving and sales phases are verified.')
+            raise policy.PackagingError(
+                'Packaging activation is unavailable until receiving and sales phases are verified.',
+                code='unavailable',
+            )
         if product.packaging_enabled == enabled:
-            raise policy.PackagingError('The product already has the requested packaging activation state.')
+            raise policy.PackagingError(
+                'The product already has the requested packaging activation state.',
+                code='already_changed',
+            )
         _open_documents(product)
         balance, quantity, average = _balance(product)
         if quantity != expected_quantity or average != expected_average_cost:
-            raise policy.PackagingError('Stock or valuation changed. Review the current count and retry with a new key.')
+            raise policy.PackagingError(
+                'Stock or valuation changed. Review the current count and retry with a new key.',
+                code='stale_settings',
+            )
         if not enabled:
             if quantity or containers or StockContainer.objects.unscoped().filter(product=product, remaining_quantity__gt=0).exists():
-                raise policy.PackagingError('Packaging can be disabled only with zero stock, no remaining containers and no open documents.')
+                raise policy.PackagingError(
+                    'Packaging can be disabled only with zero stock, no remaining containers and no open documents.',
+                    code='disable_blocked',
+                )
             rows = []
         else:
             if StockContainer.objects.unscoped().filter(product=product, remaining_quantity__gt=0).exists():
-                raise policy.PackagingError('Existing positive container balances require explicit review before activation.')
+                raise policy.PackagingError(
+                    'Existing positive container balances require explicit review before activation.',
+                    code='containers_remaining',
+                )
             rows = []
             total = Decimal('0')
             package_ids = {policy.identifier(row['packaging_id'], label='Counted packaging') for row in containers
@@ -111,10 +141,16 @@ class PackagingActivationService:
                     if package is None:
                         raise PermissionDenied('Counted packaging is unavailable for this tenant/product.')
                 if sealed and (package is None or amount != package.factor):
-                    raise policy.PackagingError('A sealed container must match its packaging capacity exactly.')
+                    raise policy.PackagingError(
+                        'A sealed container must match its packaging capacity exactly.',
+                        code='sealed_quantity',
+                    )
                 capacity = package.factor if package else amount
                 if amount > capacity:
-                    raise policy.PackagingError('Counted contents cannot exceed container capacity.')
+                    raise policy.PackagingError(
+                        'Counted contents cannot exceed container capacity.',
+                        code='capacity_exceeded',
+                    )
                 identifier = str(row.get('supplier_identifier') or '').strip()
                 if len(identifier) > 100:
                     raise policy.PackagingError('Supplier identifier must be at most 100 characters.')
@@ -124,13 +160,22 @@ class PackagingActivationService:
                 except (ValueError, TypeError):
                     raise policy.PackagingError('Container expiry must be an ISO date.')
                 if product.track_expiry and expiry is None:
-                    raise policy.PackagingError('Supply the counted expiry date for every expiry-tracked container.')
+                    raise policy.PackagingError(
+                        'Supply the counted expiry date for every expiry-tracked container.',
+                        code='expiry_required',
+                    )
                 rows.append((package, amount, capacity, sealed, identifier, expiry))
                 total += amount
             if total != quantity:
-                raise policy.PackagingError('Counted container contents must equal the existing base stock exactly; no stock conversion is performed.')
+                raise policy.PackagingError(
+                    'Counted container contents must equal the existing base stock exactly; no stock conversion is performed.',
+                    code='count_mismatch',
+                )
             if not ProductPackaging.objects.unscoped().filter(tenant=organization, product=product, is_active=True).exists():
-                raise policy.PackagingError('Configure at least one active packaging definition before activation.')
+                raise policy.PackagingError(
+                    'Configure at least one active packaging definition before activation.',
+                    code='package_required',
+                )
         from .services import audit, money
         event = PackagingActivation.objects.create(organization=organization, tenant=organization, product=product,
             request_key=request_key, fingerprint=fingerprint, enabled=enabled, version=product.packaging_version + 1,
@@ -170,7 +215,10 @@ def prepare_existing_balance(*, organization, actor, product_id, expected_quanti
     quantity = balance.quantity if balance else Decimal(product.quantity)
     average = balance.average_cost if balance else Decimal(product.buying_price)
     if quantity != expected_quantity or average != expected_average_cost or Decimal(product.stock) != quantity:
-        raise policy.PackagingError('Base stock or cost changed. Recount and review before preparation.')
+        raise policy.PackagingError(
+            'Base stock or cost changed. Recount and review before preparation.',
+            code='stale_settings',
+        )
     if balance is not None:
         if balance.tenant_id != organization.pk or balance.organization_id != organization.pk:
             raise PermissionDenied('Inventory balance unavailable in this tenant.')

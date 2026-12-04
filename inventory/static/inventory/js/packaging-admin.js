@@ -1,5 +1,6 @@
 "use strict";
 document.addEventListener("DOMContentLoaded", function () {
+  document.querySelector("[data-packaging-error]")?.focus();
   const transports = {
     counted: {pattern: /^counted-/, name: "counted_payload"},
     cart: {pattern: /^container_[0-9]+$/, name: "container_payload"},
@@ -26,6 +27,11 @@ document.addEventListener("DOMContentLoaded", function () {
     const pieces = Array.from(review.querySelectorAll("[data-piece-quantity]"));
     const progress = review.querySelector("[data-piece-progress]");
     const format = new Intl.NumberFormat(document.documentElement.lang || undefined);
+    const reviewUnit = review.querySelector("[data-review-selling-unit]");
+    if (reviewUnit && typeof review.requestSubmit === "function") {
+      reviewUnit.hidden = true;
+      sellingUnit.addEventListener("change", function () { review.requestSubmit(reviewUnit); });
+    }
 
     const updateProgress = function () {
       const entered = Number(quantity.value);
@@ -50,21 +56,51 @@ document.addEventListener("DOMContentLoaded", function () {
       }
     };
     review.addEventListener("input", updateProgress);
-    sellingUnit.addEventListener("change", updateProgress);
     updateProgress();
-    progress.hidden = false;
+    progress.hidden = pieces.length === 0;
   }
   const form = document.querySelector("[data-counted-containers]");
   if (!form) return;
   const add = form.querySelector("[data-counted-add]");
   if (!add) return;
+  const rows = form.querySelector("[data-counted-rows]");
+  const progress = form.querySelector("[data-counted-progress]");
+  const expected = Number(progress.dataset.countedProgress);
+  const formatCount = new Intl.NumberFormat("en-TZ");
+  const updateCount = function () {
+    let sum = 0;
+    for (const row of rows.querySelectorAll("[data-counted-row]")) {
+      if (row.querySelector('[name$="-DELETE"]').checked) continue;
+      const quantity = Number(row.querySelector('[name$="-quantity"]').value);
+      if (!Number.isSafeInteger(quantity) || quantity < 0) {
+        progress.textContent = "Enter a whole number in each row.";
+        return;
+      }
+      sum += quantity;
+    }
+    const difference = expected - sum;
+    const summary = "You have counted " + formatCount.format(sum) + " " + progress.dataset.unit + ". ";
+    if (difference > 0) {
+      progress.textContent = summary + "Count " + formatCount.format(difference) + " " + progress.dataset.unit + " more.";
+    } else if (difference < 0) {
+      progress.textContent = summary + "Over by " + formatCount.format(-difference) + " " + progress.dataset.unit + ".";
+    } else {
+      progress.textContent = summary + "The count matches your stock.";
+    }
+  };
+  rows.addEventListener("input", updateCount);
+  updateCount();
+  progress.hidden = false;
   add.addEventListener("click", function () {
     const total = form.querySelector('[name="counted-TOTAL_FORMS"]');
     const index = Number(total.value);
     if (!Number.isInteger(index) || index < 0 || index >= 2000) return;
     const holder = document.createElement("div");
     holder.innerHTML = form.querySelector("[data-counted-empty]").innerHTML.replace(/__prefix__/g, String(index));
-    form.querySelector("[data-counted-rows]").appendChild(holder.firstElementChild);
+    const row = holder.firstElementChild;
+    rows.appendChild(row);
     total.value = String(index + 1);
+    row.querySelector("select").focus();
+    updateCount();
   });
 });

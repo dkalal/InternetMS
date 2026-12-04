@@ -820,8 +820,11 @@ class BillingService:
         items: list[LineItemInput],
     ) -> list[BillingLineItem]:
         from inventory.packaging_sales import sale_snapshot
+        from products.pricing import catalog_sale_price, resolve_sale_category
+
         snapshots = {}
         base_totals = {}
+        package_totals = {}
         for index, item in enumerate(items):
             product, _ = cls._resolve_line_item_refs(organization=organization, item=item)
             if product is not None and product.packaging_enabled:
@@ -835,6 +838,9 @@ class BillingService:
                     raise
                 snapshots[index] = snapshot
                 base_totals[product.pk] = base_totals.get(product.pk, Decimal('0')) + snapshot['base_quantity']
+                if snapshot['packaging'] is not None:
+                    key = snapshot['packaging'].pk
+                    package_totals[key] = package_totals.get(key, Decimal('0')) + snapshot['base_quantity'] / snapshot['unit_factor']
             elif item.product_packaging_id is not None or item.packaging_version is not None:
                 raise BillingServiceError('Commercial packaging requires an activated stock product.')
         created_items: list[BillingLineItem] = []
@@ -880,34 +886,25 @@ class BillingService:
             # catalog item's configured selling price.
             if not item.preserve_unit_price and (pricing_mode != BillingLineItem.PricingMode.MANUAL or (product is not None and product.sku)):
                 if product is not None:
-                    category = document.sale_pricing_category
-                    if category == BillingDocument.SalePricingCategory.CUSTOMER_TIER:
-                        category = document.customer.default_sale_pricing_category
+                    category = resolve_sale_category(
+                        product=product, category=document.sale_pricing_category, customer=document.customer,
+                    )
                     if category == BillingDocument.SalePricingCategory.LEGACY_RETAIL:
                         wants_wholesale = (
                             pricing_mode == BillingLineItem.PricingMode.WHOLESALE
                             or document.customer.pricing_tier == Customer.PricingTier.WHOLESALE
                         )
                         category = Product.PricingMode.WHOLESALE if wants_wholesale else Product.PricingMode.RETAIL
-                    elif category == BillingDocument.SalePricingCategory.STANDARD and pricing_mode == BillingLineItem.PricingMode.WHOLESALE:
+                    elif (not product.packaging_enabled and category == BillingDocument.SalePricingCategory.STANDARD
+                          and pricing_mode == BillingLineItem.PricingMode.WHOLESALE):
                         category = Product.PricingMode.WHOLESALE
                     package_pricebook = snapshot.get('packaging')
                     tier_quantity = base_totals.get(product.pk, qty)
-                    unit = (package_pricebook.price_for_sale_category(
-                        sale_pricing_category=category, base_quantity=tier_quantity,
-                    ) if package_pricebook else product.price_for_sale_category(
-                        sale_pricing_category=category, quantity=tier_quantity,
-                    )).quantize(Decimal("0.01"))
-                    if category == Product.PricingMode.WHOLESALE and (package_pricebook.wholesale_price if package_pricebook else product.wholesale_price) is not None and unit == (package_pricebook.wholesale_price if package_pricebook else product.wholesale_price):
-                        pricing_mode = BillingLineItem.PricingMode.WHOLESALE
-                    elif category == Product.PricingMode.WHOLESALE:
-                        pricing_mode = BillingLineItem.PricingMode.STANDARD
-                    elif category == Product.PricingMode.TECHNICIAN:
-                        pricing_mode = BillingLineItem.PricingMode.TECHNICIAN
-                    elif category == Product.PricingMode.STANDARD:
-                        pricing_mode = BillingLineItem.PricingMode.STANDARD
-                    else:
-                        pricing_mode = BillingLineItem.PricingMode.RETAIL
+                    unit, pricing_mode = catalog_sale_price(
+                        product=product, category=category, quantity=tier_quantity, packaging=package_pricebook,
+                        package_quantity=package_totals[package_pricebook.pk] if package_pricebook else None,
+                    )
+                    unit = unit.quantize(Decimal("0.01"))
                 elif package is not None:
                     if item.billing_behavior == BillingLineItem.BillingBehavior.RECURRING_MONTHLY:
                         unit = package.monthly_fee.quantize(Decimal("0.01"))

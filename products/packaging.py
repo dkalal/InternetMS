@@ -15,6 +15,10 @@ class PackagingError(ValidationError):
     pass
 
 
+PACKAGE_PRICE_FIELDS = ('standard_price', 'technician_price', 'wholesale_price')
+UNCHANGED_MINIMUM = object()
+
+
 def workflows_ready():
     # A code capability, never an environment bypass or automatic product activation.
     # Phases 1-4 provide snapshots, counted activation, physical posting and corrections.
@@ -69,12 +73,12 @@ def locked_product(*, organization, product_id):
     if product.item_type != Product.ItemType.PHYSICAL or not product.track_stock or product.is_serialized:
         raise PackagingError('Use a non-serialized stock-tracked physical product for divisible packaging.')
     if not product.sales_unit_id or not product.sales_unit.is_active or product.sales_unit.tenant_id != organization.pk:
-        raise PackagingError('Select an active base inventory unit before configuring packaging.')
+        raise PackagingError('Select an active base inventory unit before configuring packaging.', code='base_unit_required')
     return product
 
 
 def validated_prices(*, product, factor, prices):
-    allowed = {'standard_price', 'technician_price', 'wholesale_price', 'retail_price'}
+    allowed = set(PACKAGE_PRICE_FIELDS)
     if not isinstance(prices, dict) or set(prices) - allowed or 'standard_price' not in prices:
         raise PackagingError('Supply the independent standard package price and supported tier prices only.')
     floor = cost_floor_for(product)
@@ -90,7 +94,10 @@ def validated_prices(*, product, factor, prices):
         except (InvalidOperation, ValueError, TypeError):
             raise PackagingError('Package prices must be finite amounts with at most two decimal places.')
         if value / factor <= floor:
-            raise PackagingError('Each configured package selling price must be strictly above the applicable inventory cost.')
+            raise PackagingError(
+                'Each configured package selling price must be strictly above the applicable inventory cost.',
+                code='price_below_cost',
+            )
         parsed[field] = value
     return parsed
 
@@ -98,7 +105,7 @@ def validated_prices(*, product, factor, prices):
 class PackagingService:
     @staticmethod
     @transaction.atomic
-    def configure(*, organization, actor, product_id, unit_id, factor, prices, support_session=None):
+    def configure(*, organization, actor, product_id, unit_id, factor, prices, wholesale_min_packs=None, support_session=None):
         authorize(organization=organization, actor=actor, support_session=support_session)
         product = locked_product(organization=organization, product_id=product_id)
         unit_id = identifier(unit_id, label="Packaging unit")
@@ -108,12 +115,15 @@ class PackagingService:
         factor = whole_quantity(factor, label='Conversion factor')
         parsed = validated_prices(product=product, factor=factor, prices=prices)
         revision = (ProductPackaging.objects.unscoped().filter(product=product).aggregate(n=Max('version'))['n'] or 0) + 1
-        package = ProductPackaging(tenant=organization, product=product, unit=unit, factor=factor, version=revision, **parsed)
+        minimum = int(whole_quantity(wholesale_min_packs, label='Minimum wholesale packs')) if wholesale_min_packs is not None else None
+        package = ProductPackaging(tenant=organization, product=product, unit=unit, factor=factor, version=revision,
+                                   wholesale_min_packs=minimum, **parsed)
         package.save()
         Product.objects.unscoped().filter(pk=product.pk, tenant=organization).update(packaging_version=product.packaging_version + 1)
         from inventory.services import audit
         audit(organization=organization, actor=actor, action='products.packaging.configured', obj=package,
-              new_value={'product_id': product.pk, 'unit_id': unit.pk, 'factor': str(factor), 'revision': revision})
+              new_value={'product_id': product.pk, 'unit_id': unit.pk, 'factor': str(factor),
+                         'revision': revision, 'wholesale_min_packs': minimum})
         return package
 
     @staticmethod
@@ -136,23 +146,31 @@ class PackagingService:
 
     @staticmethod
     @transaction.atomic
-    def update_prices(*, organization, actor, product_id, packaging_id, prices, support_session=None):
+    def update_prices(*, organization, actor, product_id, packaging_id, prices,
+                      wholesale_min_packs=UNCHANGED_MINIMUM, support_session=None):
         authorize(organization=organization, actor=actor, support_session=support_session)
         product = locked_product(organization=organization, product_id=product_id)
         package = ProductPackaging.objects.unscoped().filter(pk=identifier(packaging_id), tenant=organization, product=product, is_active=True).first()
         if package is None:
             raise PermissionDenied('Active packaging definition unavailable in this tenant.')
-        fields = ('standard_price', 'technician_price', 'wholesale_price', 'retail_price')
+        fields = PACKAGE_PRICE_FIELDS
         if not isinstance(prices, dict) or set(prices) - set(fields):
             raise PackagingError('Supply supported independent package prices only.')
         old = {field: getattr(package, field) for field in fields}
         parsed = validated_prices(product=product, factor=package.factor, prices={**old, **prices})
+        old['wholesale_min_packs'] = package.wholesale_min_packs
+        if wholesale_min_packs is UNCHANGED_MINIMUM:
+            parsed['wholesale_min_packs'] = package.wholesale_min_packs
+        else:
+            parsed['wholesale_min_packs'] = (
+                int(whole_quantity(wholesale_min_packs, label='Minimum wholesale packs')) if wholesale_min_packs is not None else None
+            )
         if parsed == old:
             return package
         for field, value in parsed.items():
             setattr(package, field, value)
         package._packaging_service_update = True
-        package.save(update_fields=list(fields))
+        package.save(update_fields=list(parsed))
         Product.objects.unscoped().filter(pk=product.pk, tenant=organization).update(packaging_version=product.packaging_version + 1)
         from inventory.services import audit
         audit(organization=organization, actor=actor, action='products.packaging.prices_updated', obj=package,

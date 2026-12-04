@@ -1,5 +1,13 @@
 {% load humanize number_display %}
-{% if cart.status == "draft" and lines %}
+{% if prices_need_review %}
+  <div class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
+    <p>Prices have changed. Update the cart prices and check the new total before you continue.</p>
+    <form method="post" action="{% url 'inventory:cart_update_prices' cart.pk %}" data-submit-lock>
+      {% csrf_token %}
+      <button type="submit" class="jims-btn jims-btn-secondary">Update cart prices</button>
+    </form>
+  </div>
+{% elif cart.status == "draft" and lines %}
   <button class="jims-btn jims-btn-quiet" type="submit"
           form="cart-details-form-{{ cart.pk }}"
           formaction="{% url 'inventory:cart_convert' cart.pk 'quotation' %}"

@@ -2,12 +2,14 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
+from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connections, close_old_connections
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from products.models import Product
 from products.packaging import PackagingService
+from users.models import TenantMembership
 from .tests_packaging_foundation import PackagingFixture
 from .models import Purchase, PurchaseLine, Supplier, StockContainer, StockMovement, InventoryBalance
 from .forms import PurchaseLineForm
@@ -33,6 +35,65 @@ class ReceiptFixture(PackagingFixture):
 
     def receive(self):
         return InventoryService.confirm_purchase(organization=self.org,purchase_id=self.purchase.pk,actor=self.actor)
+
+
+@patch('products.packaging.workflows_ready', return_value=True)
+class PhysicalContainerRegisterTests(ReceiptFixture, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.url = reverse('inventory:packaging_containers', args=[self.product.pk])
+        self.client.force_login(self.actor)
+
+    def test_search_matches_full_label_or_first_group_and_preserves_product_summary(self, ready):
+        self.line(quantity='2')
+        self.receive()
+        label = str(StockContainer.objects.first().label)
+
+        for query in (label, f' {label[:8].upper()} '):
+            with self.subTest(query=query):
+                response = self.client.get(self.url, {'q': query, 'state': 'sealed'})
+                self.assertEqual(response.context['page_obj'].paginator.count, 1)
+                self.assertContains(response, label)
+                self.assertEqual(response.context['summary'], {'total': 2, 'sealed': 2, 'remaining': Decimal('610')})
+
+        response = self.client.get(self.url, {'q': label, 'state': 'opened'})
+        self.assertContains(response, 'No matching containers')
+        self.assertContains(response, 'Show all containers')
+
+    def test_stock_workspace_links_to_register_and_pagination_keeps_state(self, ready):
+        self.line(quantity='51')
+        self.receive()
+        self.assertContains(self.client.get(reverse('inventory:stock_list')), f'href="{self.url}"')
+
+        response = self.client.get(self.url, {'state': 'sealed'})
+        self.assertEqual(len(response.context['page_obj']), 50)
+        self.assertContains(response, 'href="?page=2&amp;state=sealed"')
+        response = self.client.get(self.url, {'page': 2, 'state': 'sealed'})
+        self.assertEqual(response.context['page_obj'].start_index(), 51)
+        self.assertEqual(response.context['page_obj'].end_index(), 51)
+
+    def test_empty_register_and_read_only_sales_access(self, ready):
+        self.assertContains(self.client.get(self.url), 'No physical containers yet')
+        self.line(quantity='1')
+        self.receive()
+        container = StockContainer.objects.get()
+        waste_url = reverse('inventory:container_waste', args=[container.pk])
+        self.assertContains(self.client.get(self.url), waste_url)
+
+        salesperson = get_user_model().objects.create_user(username='container-register-sales')
+        TenantMembership.objects.create(user=salesperson, tenant=self.org, base_role=TenantMembership.BaseRole.SALES)
+        self.client.force_login(salesperson)
+        response = self.client.get(self.url)
+        self.assertContains(response, str(container.label))
+        self.assertNotContains(response, waste_url)
+        self.assertEqual(self.client.get(waste_url).status_code, 403)
+
+        foreign_product = Product.objects.create(
+            tenant=self.other, organization=self.other, name='Foreign cable', sku='FOREIGN-CABLE',
+            quantity=0, stock=0, buying_price=1, selling_price=3,
+        )
+        foreign_url = reverse('inventory:packaging_containers', args=[foreign_product.pk])
+        self.assertEqual(self.client.get(foreign_url).status_code, 404)
 
 
 @patch('products.packaging.workflows_ready',return_value=True)

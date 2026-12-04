@@ -15,7 +15,8 @@
               {{ line.product.name }}
             {% endif %}
           </h3>
-          <p class="text-[11px] text-slate-500"><span data-pos-price-mode>{% if line.pos_pricing_mode == 'wholesale' %}Wholesale{% elif line.pos_pricing_mode == 'technician' %}Technician{% elif line.pos_pricing_mode == 'standard' %}Standard{% else %}Legacy retail{% endif %}</span> · {{ line.selected_unit_snapshot|default:line.product.get_measure_unit_display }}{% if line.discount_amount %} · Discount {{ line.discount_amount|money_display }} TZS{% endif %}</p>
+          <p class="text-[11px] text-slate-500"><span data-pos-price-mode>{{ line.pos_price_label }}</span> · {{ line.selected_unit_snapshot|default:line.product.get_measure_unit_display }}{% if line.discount_amount %} · Discount {{ line.discount_amount|money_display }} TZS{% endif %}</p>
+          {% if line.pos_updated_price is not None %}<p class="text-xs font-semibold text-amber-900">Current price is TZS {{ line.pos_updated_price|money_display }} per {{ line.selected_unit_snapshot|default:line.product.get_measure_unit_display }}.</p>{% endif %}
           {% if line.pos_pricing_mode == 'retail' and line.product.allow_wholesale and line.product.wholesale_price %}<p class="text-[11px] text-slate-500">Wholesale from {{ line.product.wholesale_min_quantity|quantity_display }} {{ line.product.measure_unit }}</p>{% endif %}
         </div>
         {% if cart.status == 'draft' and can_apply_line_discount %}<div class="pos-row-edit"><button type="button" class="pos-line-discount-toggle" data-pos-line-discount-toggle aria-expanded="false" aria-controls="pos-line-discount-{{ line.pk }}" aria-label="Edit discount for {{ line.product.name }}" title="Edit item discount">{% include "components/icons/percent.html" only %}</button></div>{% endif %}

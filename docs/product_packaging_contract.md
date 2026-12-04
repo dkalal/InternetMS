@@ -38,7 +38,7 @@ No phone scanning, new SKU system, refilling or transformations are included.
 | Purchase entered unit cost | Currency per entered unit, six decimals |
 | Normalized acquisition cost / average cost | Currency per base unit, six decimals |
 | Selling price and discounts | Currency per commercial unit / line / document as existing billing semantics dictate; two decimals |
-| Tier quantity threshold | Base quantity of the same product across the transaction, including mixed-unit lines |
+| Tier quantity threshold | Product minimum measures total base quantity. An optional pack minimum counts only the commercial quantity of that exact pack revision across the transaction. |
 | Purchase line total | Entered quantity times entered unit cost, rounded to currency cents |
 | Inventory value | Base balance times weighted average, rounded to currency cents |
 
@@ -145,11 +145,38 @@ error without payment. Avoid any alternate container-first lock ordering.
 ## Pricing and snapshots
 
 Retain customer automatic/explicit category resolution and grants. Wholesale
-thresholds use aggregate base quantity for a product in the current transaction,
-so splitting Box/Meter lines cannot change eligibility. Reprice every affected
-draft line together after quantity/category changes. No wholesale tier is granted
-solely by quantity without the effective Wholesale category. Catalog defaults
-never overwrite posted financial snapshots.
+uses the product's minimum total base quantity by default. A pack with its own
+minimum counts only packs of that revision across all its lines. Other sizes
+and loose quantities do not count towards that pack's minimum. Reprice every
+affected draft line together after quantity/category changes. The effective
+Wholesale customer category and the product's Allow wholesale setting are
+required in either case. Catalog defaults never overwrite posted financial
+snapshots.
+
+`products.0022_package_wholesale_min_packs` adds an optional whole-pack minimum
+without a data rewrite. Existing packs continue using the product minimum.
+Setting or clearing a minimum is audited and increments the product
+configuration version so affected drafts need review. Apply this migration
+before running the new code. The previous compatible build can read the
+expanded schema and uses the product minimum. Keep the additive column during
+application rollback to preserve configured pack minimums.
+
+Pack prices use the same Standard, Technician and Wholesale categories as the
+product catalog. The historical pack retail field is retained for record
+preservation. It is excluded from price setup and future pack pricing. For
+packaging-enabled items in older retail-mode drafts, use the customer's category
+or Standard for a walk-in sale. Ordinary products retain their existing
+retail-mode compatibility rules.
+
+When opening a draft with a different saved pack price, show both amounts and
+require a price update before invoicing or payment. Updating prices is an audited
+draft action with no stock movement. The catalog card shows the stock-unit price
+even when the cart contains packs of that product.
+
+POS selection lists show only pieces eligible for the selected selling unit.
+Changing the unit previews fresh choices without saving an item. A sealed pack
+of a different size cannot supply a whole-pack sale. Choose the stock unit to
+sell a cut or loose quantity, then record the physical cut only after payment.
 
 Reuse the existing billing order: category/base price, promotion and line
 discount calculation, document-discount allocation and tax calculation. Strict

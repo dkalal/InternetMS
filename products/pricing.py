@@ -15,6 +15,28 @@ class BelowCostError(ValueError):
     pass
 
 
+def resolve_sale_category(*, product, category, customer):
+    # Pack sales postdate the old retail mode. They always use the current
+    # customer categories, even when added to a cart created under that mode.
+    if category == 'customer_tier' or (category == 'retail' and product.packaging_enabled):
+        return customer.default_sale_pricing_category if customer else 'standard'
+    return category
+
+
+def catalog_sale_price(*, product, category, quantity, packaging=None, package_quantity=None):
+    """Return the catalog price and the tier actually used."""
+    if category == 'wholesale':
+        if packaging is not None:
+            if packaging.qualifies_for_wholesale(base_quantity=quantity, package_quantity=package_quantity):
+                return packaging.wholesale_price, category
+        elif product.allow_wholesale and product.wholesale_price is not None and quantity >= product.wholesale_min_quantity:
+            return product.wholesale_price, category
+        category = 'standard'
+    if packaging is not None:
+        return packaging.price_for_sale_category(sale_pricing_category=category, base_quantity=quantity), category
+    return product.price_for_sale_category(sale_pricing_category=category, quantity=quantity), category
+
+
 def cost_floor_for(product) -> Decimal:
     """Return the authoritative same-sales-unit cost without mutating inventory."""
     return cost_floor_details(product)[0]

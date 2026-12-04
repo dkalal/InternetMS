@@ -47,6 +47,7 @@ urlpatterns = [
     path('carts/<int:pk>/abandon/', views.cart_abandon, name='cart_abandon'),
     path('carts/<int:pk>/convert/<str:target>/', views.cart_convert, name='cart_convert'),
     path('carts/<int:pk>/checkout/', views.cart_checkout, name='cart_checkout'),
+    path('carts/<int:pk>/update-prices/', views.cart_update_prices, name='cart_update_prices'),
     path('reports/', views.report, name='reports'),
     path('reports/<slug:report_name>/', views.report, name='report'),
     path('imports/', views.import_data, name='import_data'),

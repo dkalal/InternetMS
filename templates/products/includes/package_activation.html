@@ -1,0 +1,72 @@
+{% load l10n number_display %}
+<section class="jims-panel p-4 sm:p-5" aria-labelledby="package-activation-title">
+  <h2 id="package-activation-title" class="text-lg font-semibold text-slate-950">Pack sales</h2>
+  {% if product.packaging_enabled and active_price_forms %}
+    <p class="mt-1 text-sm text-slate-600">You can sell this product by the pack or by its stock unit.</p>
+  {% elif product.packaging_enabled %}
+    <p class="mt-1 text-sm text-slate-600">Pack sales are on. Add a pack to make it available for sale.</p>
+  {% elif not active_price_forms and not activation.is_bound %}
+    <p class="mt-1 text-sm text-slate-600">Add at least one pack under Packs and prices before you turn on pack sales.</p>
+  {% else %}
+    <p class="mt-1 text-sm text-slate-600">Check what you have in stock before you turn on pack sales.</p>
+  {% endif %}
+
+  {% if not workflow_ready %}
+    <p role="status" class="mt-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-900">You cannot turn pack sales on or off right now.</p>
+  {% endif %}
+  {% if product.packaging_enabled or active_price_forms or activation.is_bound %}
+    <details class="group mt-4 rounded-xl border border-slate-200" {% if activation.is_bound or not product.packaging_enabled %}open{% endif %}>
+      <summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 rounded-xl px-4 py-3 text-sm font-semibold {% if product.packaging_enabled %}text-rose-800{% else %}bg-slate-50 text-slate-950{% endif %} focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-700 [&::-webkit-details-marker]:hidden">
+        {% if product.packaging_enabled %}Turn off pack sales{% else %}Check stock and turn on pack sales{% endif %}
+        {% include "components/icons/chevron-down.html" with icon_class="h-4 w-4 shrink-0 group-open:rotate-180" only %}
+      </summary>
+      <form method="post" novalidate class="space-y-4 border-t border-slate-200 p-4" data-counted-containers data-packaging-transport="counted">
+        {% csrf_token %}
+        {% include "products/includes/packaging_form_errors.html" with form=activation only %}
+        {% for field in activation.hidden_fields %}{{ field }}{% endfor %}
+        {% if product.packaging_enabled %}
+          <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Before you turn off pack sales, stock must be zero, all packs must be empty, and any open transactions using packs must be closed. Your sales and stock records will still be available.</p>
+        {% elif needs_balance_preparation %}
+          <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">Confirm the stock shown above before you enter your count. This records the current quantity and value.</p>
+        {% elif base_quantity or counted.is_bound and counted.total_form_count %}
+          <div class="space-y-3">
+            <p class="text-sm text-slate-600">Use one row for each pack or loose piece you counted. The total must match the stock on hand. Complete or close any open purchases or sales for this product first.</p>
+            <p class="text-sm font-semibold text-slate-950">Count a total of {{ base_quantity|quantity_display }} {{ product.get_measure_unit_display }}.</p>
+            {{ counted.management_form }}
+            {% if counted.non_form_errors %}
+              <div role="alert" tabindex="-1" data-packaging-error class="rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                {% for error in counted.non_form_errors %}<p>{{ error }}</p>{% endfor %}
+              </div>
+            {% endif %}
+            <div class="space-y-3" data-counted-rows>
+              {% for row in counted %}{% include 'products/includes/counted_package_row.html' with row=row track_expiry=product.track_expiry only %}{% endfor %}
+            </div>
+            <template data-counted-empty>{% include 'products/includes/counted_package_row.html' with row=counted.empty_form track_expiry=product.track_expiry only %}</template>
+            <div class="flex flex-wrap items-center gap-3">
+              <button type="button" class="jims-btn jims-btn-secondary" data-counted-add>
+                {% include "components/icons/plus.html" with icon_class="h-4 w-4" only %} Add a pack or piece
+              </button>
+              <p hidden aria-live="polite" data-counted-progress="{{ base_quantity|unlocalize }}" data-unit="{{ product.get_measure_unit_display }}" class="text-sm font-medium text-slate-700"></p>
+            </div>
+          </div>
+        {% else %}
+          <p class="text-sm text-slate-600">Stock is zero. Check that you have no packs or loose pieces of this product.</p>
+          {% for error in counted.non_form_errors %}<p role="alert" class="text-sm text-rose-800">{{ error }}</p>{% endfor %}
+          <input type="hidden" name="counted-TOTAL_FORMS" value="0">
+          <input type="hidden" name="counted-INITIAL_FORMS" value="0">
+        {% endif %}
+        {% include 'components/form_field.html' with field=activation.reason only %}
+        <div class="flex flex-wrap items-center gap-3">
+          {% if product.packaging_enabled %}
+            <button type="submit" name="action" value="disable" class="jims-btn jims-btn-danger" {% if not workflow_ready %}disabled{% endif %}>Yes, turn off pack sales</button>
+          {% elif needs_balance_preparation %}
+            <button type="submit" name="action" value="prepare" class="jims-btn jims-btn-primary">Confirm current stock</button>
+          {% else %}
+            <button type="submit" name="action" value="activate" class="jims-btn jims-btn-primary" {% if not workflow_ready %}disabled{% endif %}>Turn on pack sales</button>
+          {% endif %}
+          {% if activation.is_bound %}<a href="{% url 'product-packaging' product.pk %}" class="jims-btn jims-btn-quiet">Reload page</a>{% endif %}
+        </div>
+      </form>
+    </details>
+  {% endif %}
+</section>

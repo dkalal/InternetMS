@@ -2,6 +2,7 @@ import json
 from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 from billing.models import BillingDocument
@@ -208,6 +209,29 @@ class PackagingSaleTests(ReceiptFixture, TestCase):
             self.invoice('1', package=True, selections=[(999999999, Decimal('305'))])
         self.assertEqual(BillingDocument.objects.count(), before)
 
+    def test_cart_rejects_missing_or_invalid_physical_selections_without_mutation(self, ready):
+        from django.http import QueryDict
+        from users.permissions import membership_for
+        from .models import Cart
+        from .services import CartService
+
+        cart = Cart.objects.create(tenant=self.org, organization=self.org, created_by=self.actor)
+        membership = membership_for(self.actor, self.org)
+        for payload, message in (
+            ({}, 'Review and select physical pieces'),
+            ({'container_payload': '{'}, 'Physical-piece form data is invalid'),
+        ):
+            with self.subTest(payload=payload):
+                data = QueryDict('', mutable=True)
+                data.update(product=str(self.product.pk), quantity='1', discount_amount='0',
+                            sale_packaging=str(self.package.pk),
+                            sale_configuration=str(self.product.packaging_version), **payload)
+                with self.assertRaisesMessage(ValidationError, message):
+                    CartService.save_line(organization=self.org, cart_id=cart.pk, data=data,
+                                          actor=self.actor, membership=membership)
+                self.assertFalse(cart.lines.exists())
+                self.assertEqual(InventoryBalance.objects.get(product=self.product).quantity, Decimal('3050'))
+
     def test_mixed_unit_cart_uses_base_threshold_and_independent_package_price(self, ready):
         from django.http import QueryDict
         from users.permissions import membership_for
@@ -240,6 +264,152 @@ class PackagingSaleTests(ReceiptFixture, TestCase):
         self.assertEqual(list(invoice.items.order_by('id').values_list('base_quantity', flat=True)), [Decimal('305'), Decimal('305')])
         self.pay(invoice)
         self.assertEqual(InventoryBalance.objects.get(product=self.product).quantity, Decimal('2440'))
+
+    def test_old_walk_in_cart_uses_standard_pack_price_and_reviews_saved_wholesale_price(self, ready):
+        from django.contrib.auth import get_user_model
+        from django.http import QueryDict
+        from products.models import Product
+        from users.models import UserAccessProfile
+        from users.permissions import membership_for
+        from .models import Cart
+        from .services import CartService
+
+        Product.objects.unscoped().filter(pk=self.product.pk).update(
+            allow_wholesale=True, wholesale_min_quantity=305, wholesale_price=Decimal('2'),
+        )
+        cart = Cart.objects.create(tenant=self.org, organization=self.org, created_by=self.actor,
+                                   sale_pricing_category=Cart.SalePricingCategory.LEGACY_RETAIL)
+        membership = membership_for(self.actor, self.org)
+        piece = StockContainer.objects.order_by('pk').first()
+        data = QueryDict(mutable=True)
+        data.update(product=str(self.product.pk), quantity='1', discount_amount='0',
+                    sale_packaging=str(self.package.pk), sale_configuration=str(self.product.packaging_version),
+                    **{f'container_{piece.pk}': '305'})
+        line = CartService.save_line(organization=self.org, cart_id=cart.pk, data=data, actor=self.actor, membership=membership)
+        self.assertEqual(line.unit_price, Decimal('900'))
+
+        cart.lines.filter(pk=line.pk).update(unit_price=Decimal('700'))
+        detail = reverse('inventory:cart_detail', args=[cart.pk])
+        update = reverse('inventory:cart_update_prices', args=[cart.pk])
+        self.client.force_login(self.actor)
+        response = self.client.get(detail)
+        self.assertContains(response, 'Current price is TZS 900 per Box.')
+        self.assertContains(response, 'Update cart prices')
+        self.assertNotContains(response, 'Legacy retail')
+        line.refresh_from_db()
+        self.assertEqual(line.unit_price, Decimal('700'))
+
+        with self.assertRaisesMessage(InventoryError, CartService.PACK_PRICE_REVIEW_MESSAGE):
+            CartService.checkout(organization=self.org, cart_id=cart.pk, actor=self.actor,
+                                 membership=membership, payment_method='mobile_money')
+        self.assertFalse(BillingDocument.objects.exists())
+        self.assertEqual(InventoryBalance.objects.get(product=self.product).quantity, Decimal('3050'))
+
+        outsider = get_user_model().objects.create_user(username='other-price-review')
+        UserAccessProfile.objects.create(user=outsider, tenant=self.other, role=UserAccessProfile.Role.TENANT_ADMIN)
+        self.client.force_login(outsider)
+        self.assertEqual(self.client.post(update).status_code, 404)
+        line.refresh_from_db()
+        self.assertEqual(line.unit_price, Decimal('700'))
+
+        self.client.force_login(self.actor)
+        self.assertRedirects(self.client.post(update), detail)
+        line.refresh_from_db()
+        self.assertEqual(line.unit_price, Decimal('900'))
+        response = self.client.get(detail)
+        product = next(item for item in response.context['catalog'] if item.pk == self.product.pk)
+        self.assertEqual(product.pos_price, self.product.selling_price)
+        self.assertEqual(product.cart_quantity, Decimal('305'))
+        self.assertContains(response, 'Standard price')
+        self.assertNotContains(response, 'Update cart prices')
+
+        receipt = CartService.checkout(organization=self.org, cart_id=cart.pk, actor=self.actor,
+                                       membership=membership, payment_method='mobile_money')
+        invoice_line = receipt.invoice.items.get()
+        self.assertEqual(invoice_line.unit_price, Decimal('900'))
+        self.assertEqual(invoice_line.pricing_mode, 'standard')
+        self.assertEqual(InventoryBalance.objects.get(product=self.product).quantity, Decimal('2745'))
+
+    def test_standard_pack_invoice_ignores_a_wholesale_line_hint(self, ready):
+        from products.models import Product
+
+        Product.objects.unscoped().filter(pk=self.product.pk).update(
+            allow_wholesale=True, wholesale_min_quantity=305, wholesale_price=Decimal('2'),
+        )
+        invoice = BillingService.create_document(
+            organization=self.org, created_by=self.actor, customer_id=self.customer.pk,
+            document_type='invoice', sale_pricing_category='standard', status='draft',
+            items=[LineItemInput(product_id=self.product.pk, quantity=Decimal('1'), unit_price=Decimal('700'),
+                                 pricing_mode='wholesale', product_packaging_id=self.package.pk,
+                                 packaging_version=self.product.packaging_version)],
+        )
+        line = invoice.items.get()
+        self.assertEqual(line.unit_price, Decimal('900'))
+        self.assertEqual(line.pricing_mode, 'standard')
+
+    def test_pack_minimum_counts_only_that_size_in_cart_and_in_split_invoice_lines(self, ready):
+        from products.models import Product, UnitOfMeasure
+        from products.packaging import PackagingService
+        from .models import Cart
+        from .services import CartService
+
+        Product.objects.unscoped().filter(pk=self.product.pk).update(allow_wholesale=True, wholesale_min_quantity=305, wholesale_price=2)
+        box = PackagingService.update_prices(organization=self.org, actor=self.actor, product_id=self.product.pk,
+                                            packaging_id=self.package.pk, prices={}, wholesale_min_packs=2)
+        piece_unit = UnitOfMeasure.objects.create(tenant=self.org, organization=self.org, name='Piece', symbol='pc')
+        small = self.configure(unit_id=piece_unit.pk, factor='100', wholesale_min_packs=1,
+                               prices={'standard_price': '350', 'wholesale_price': '300'})
+        self.product.refresh_from_db()
+        for count, expected in ((1, Decimal('900')), (2, Decimal('700'))):
+            self.assertEqual(CartService.line_pricing(
+                product=self.product, sale_pricing_category='wholesale', packaging=box, quantity=count,
+                aggregate_base_quantity=1000,
+            )[0], expected)
+
+        def item(package=None, quantity=1):
+            return LineItemInput(product_id=self.product.pk, quantity=Decimal(quantity),
+                                 product_packaging_id=package.pk if package else None,
+                                 packaging_version=self.product.packaging_version)
+
+        def invoice(items):
+            return BillingService.create_document(organization=self.org, created_by=self.actor, customer_id=self.customer.pk,
+                document_type='invoice', sale_pricing_category='wholesale', status='draft', items=items)
+
+        self.assertEqual(list(invoice([item(box), item(small), item(quantity=305)]).items.order_by('pk').values_list('unit_price', flat=True)),
+                         [Decimal('900'), Decimal('300'), Decimal('2')])
+        self.assertEqual(list(invoice([item(box), item(box)]).items.order_by('pk').values_list('unit_price', flat=True)),
+                         [Decimal('700'), Decimal('700')])
+
+    def test_unstocked_pack_does_not_offer_boxes_and_can_switch_to_loose_quantity(self, ready):
+        from products.models import UnitOfMeasure
+        from .models import Cart
+
+        unit = UnitOfMeasure.objects.create(tenant=self.org, organization=self.org, name='Piece', symbol='pc')
+        small = self.configure(unit_id=unit.pk, factor='100', prices={'standard_price': '350'})
+        self.product.refresh_from_db()
+        self.client.force_login(self.actor)
+        cart = Cart.objects.create(tenant=self.org, organization=self.org, created_by=self.actor)
+        url = reverse('inventory:cart_line_create', args=[cart.pk])
+        box = StockContainer.objects.order_by('pk').first()
+        field = f'container_{box.pk}'
+        data = {'product': self.product.pk, 'sale_packaging': small.pk, 'quantity': '1', 'discount_amount': '0',
+                'sale_configuration': self.product.packaging_version, field: '100'}
+        review = self.client.post(url, {**data, 'review_selling_unit': '1'})
+        self.assertContains(review, 'No unopened pc (100 m) is in stock.')
+        self.assertNotContains(review, f'name="{field}"')
+        invalid = self.client.post(url, data)
+        self.assertContains(invalid, 'A selected physical piece is unavailable for this selling unit.')
+        self.assertFalse(cart.lines.exists())
+        loose = {**data, 'sale_packaging': '', 'quantity': '100'}
+        review = self.client.post(url, {**loose, 'review_selling_unit': '1'})
+        self.assertContains(review, f'name="{field}"')
+        self.assertFalse(cart.lines.exists())
+        response = self.client.post(url, loose)
+        self.assertEqual(response.status_code, 302, response.context['form'].errors if response.context else '')
+        line = cart.lines.get()
+        self.assertIsNone(line.packaging_id)
+        self.assertEqual(line.base_quantity, Decimal('100'))
+        self.assertEqual(InventoryBalance.objects.get(product=self.product).quantity, Decimal('3050'))
 
     def test_separate_pieces_cannot_supply_whole_package(self, ready):
         self.pay(self.invoice('150'))
