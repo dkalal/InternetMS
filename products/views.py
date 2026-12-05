@@ -18,7 +18,7 @@ from inventory.services import audit
 from users.tenancy import require_organization
 from internetservices.listing import apply_sort, clean_page_size, page_context, positive_decimal
 from django.core import signing
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponse, Http404
 from uuid import uuid4
 from audit.models import AuditLog
@@ -126,7 +126,6 @@ class ProductDetailView(CustomFieldPageContextMixin, LoginRequiredMixin, DetailV
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
         context["custom_fields"] = CustomFieldService.get_custom_field_values(self.object)
-        context["has_unit_history"] = self.object.has_unit_history()
         context.update(self.get_custom_field_modal_context(target_model="product"))
         return context
 
@@ -141,6 +140,8 @@ def product_unit_successor(request, pk):
         pk=pk,
         tenant=organization,
     )
+    if source.item_type != Product.ItemType.PHYSICAL or not source.track_stock:
+        raise Http404('Replacement is available for physical stock products only.')
     if not source.has_unit_history():
         messages.info(request, 'This product has no transaction history. Edit its unit directly instead.')
         return redirect('product-update', pk=source.pk)
@@ -172,19 +173,10 @@ def product_unit_successor(request, pk):
                 messages.info(request, 'This unit transition was already completed; no duplicate product was created.')
             return redirect('product-detail', pk=successor.pk)
 
-    open_document_count = source.billinglineitem_set.filter(
-        document__tenant=organization,
-        document__document_type='invoice',
-        document__status__in=('draft', 'sent', 'issued', 'partially_paid'),
-    ).values('document_id').distinct().count()
-    draft_cart_count = source.cart_lines.filter(
-        cart__tenant=organization, cart__status='draft',
-    ).values('cart_id').distinct().count()
     return render(request, 'products/product_unit_successor.html', {
         'source': source,
         'form': form,
-        'open_document_count': open_document_count,
-        'draft_cart_count': draft_cart_count,
+        'blockers': ProductUnitTransitionService.blockers(source),
     })
 
 class ProductCreateView(CustomFieldPageContextMixin, LoginRequiredMixin, CreateView):
@@ -415,6 +407,24 @@ class ProductUpdateView(CustomFieldPageContextMixin, LoginRequiredMixin, UpdateV
         context = super().get_context_data(**kwargs)
         context.update(self.get_custom_field_modal_context(target_model="product"))
         context["has_movement_history"] = getattr(context["form"], "has_movement_history", False)
+        organization = require_organization(self.request)
+        product = self.object
+        if product.is_active and product.track_stock and product.item_type == Product.ItemType.PHYSICAL:
+            if context["has_movement_history"]:
+                context['can_replace_product_unit'] = has_tenant_permission(
+                    self.request.user, organization, PermissionCode.COST_REPORT_VIEW,
+                )
+            if not product.is_serialized:
+                from .packaging import authorize
+                try:
+                    authorize(
+                        organization=organization, actor=self.request.user,
+                        support_session=getattr(self.request, 'support_access', None),
+                    )
+                except PermissionDenied:
+                    pass
+                else:
+                    context['can_manage_selling_units'] = True
         categories = ProductCategory.objects.filter(tenant=require_organization(self.request)).prefetch_related('allowed_units')
         context['unit_rules'] = {
             str(category.pk): {

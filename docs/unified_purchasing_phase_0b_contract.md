@@ -16,6 +16,7 @@ This contract protects the purchasing foundation while the workspace, high-volum
 - Receiving higher-cost stock is allowed even when it produces a pricing warning.
 - Once inventory movement history exists, the product's selected sales/stock unit is immutable. A unit correction requires an explicitly approved inventory reconciliation; an ordinary catalog edit must never reinterpret historical quantities or costs.
 - Adopting a different unit after any stock, purchase, cart, or billing history creates a separate tenant-scoped successor product with a new SKU and zero stock. The old product becomes inactive, all historical references remain attached to it, and an idempotent audit event records the decision and reason.
+- A replacement requires the old SKU to be active, with stock reconciled to zero and any draft purchases, draft carts, active quotations, and open invoices resolved. Edit Product exposes this workflow under Advanced options for authorized users.
 - The successor workflow never performs package conversion, stock transfer, cost conversion, or historical reassignment. Verified physical quantities enter only through the approved receiving or inventory-reconciliation boundary.
 - Deployments must run the read-only `audit_product_units --fail-on-drift` gate. Any reported mismatch requires explicit review before the affected invoices are paid or a new release starts.
 
