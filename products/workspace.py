@@ -18,7 +18,7 @@ from custom_fields.mixins import CustomFieldPageContextMixin
 from inventory.services import audit
 from internetservices.tailwind import apply_tailwind
 from users.models import Organization
-from users.permissions import PermissionCode, require_permission
+from users.permissions import PermissionCode, has_tenant_permission, require_permission
 from users.tenancy import require_organization
 from .creation import save_purchase_product
 from .forms import ProductForm
@@ -142,9 +142,15 @@ def configure_new_product_units(*, product, form, organization, actor):
     )
 
 
-def workspace_form(organization, actor, *args, **kwargs):
+def workspace_form(organization, actor, *args, purchase_modal=False, **kwargs):
     form = CatalogRowForm(*args, organization=organization, actor=actor, **kwargs)
     form.fields['category'].disabled = True
+    if purchase_modal:
+        for name, value in (
+            ('item_type', Product.ItemType.PHYSICAL), ('track_stock', True), ('is_active', True),
+        ):
+            form.initial[name] = value
+            form.fields[name].disabled = True
     if not can_view_cost(actor=actor, organization=organization):
         form.fields['buying_price'].disabled = True
         form.fields['buying_price'].initial = 0
@@ -152,11 +158,17 @@ def workspace_form(organization, actor, *args, **kwargs):
 
 
 @transaction.atomic
-def product_workspace(request):
+def product_workspace(request, *, purchase_modal=False):
     organization = require_organization(request)
     require_permission(request, PermissionCode.PRODUCTS_CREATE)
     if request.method == 'GET':
-        form = workspace_form(organization, request.user)
+        form = workspace_form(organization, request.user, purchase_modal=purchase_modal)
+        limit = MAX_ROWS
+        if purchase_modal:
+            try:
+                limit = min(max(int(request.GET.get('remaining', MAX_ROWS)), 1), MAX_ROWS)
+            except ValueError:
+                return JsonResponse({'message': 'Invalid purchase row limit.'}, status=400)
         columns = [(name, label) for name, label in GRID
                    if name != 'buying_price' or can_view_cost(actor=request.user, organization=organization)]
         for name, field in form.fields.items():
@@ -169,34 +181,43 @@ def product_workspace(request):
         modal_context = CustomFieldPageContextMixin()
         modal_context.request = request
         context = modal_context.get_custom_field_modal_context(target_model='product')
-        from users.permissions import has_tenant_permission
+        detail_names = ('tax_eligible', 'is_serialized', 'track_expiry', 'reorder_threshold')
+        if not purchase_modal:
+            detail_names = ('item_type', 'is_active', 'track_stock', *detail_names)
         context.update({
+            'embedded_create': purchase_modal,
+            'row_limit': limit,
+            'quick_category_units': form.fields['sales_unit'].queryset,
             'can_manage_custom_fields': has_tenant_permission(request.user, organization, PermissionCode.CUSTOM_FIELD_MANAGE),
             'custom_field_inline_use': True,
             'custom_field_grid': True,
             'columns': [{'name': n, 'label': label, 'field': form[n]} for n, label in columns],
-            'detail_fields': [form[n] for n in ('item_type', 'is_active', 'tax_eligible',
-                'track_stock', 'is_serialized', 'track_expiry', 'reorder_threshold')],
+            'detail_fields': [form[n] for n in detail_names],
             'second_unit_toggle': form['sell_in_two_units'] if form.can_configure_second_unit else None,
             'second_unit_fields': [form[name] for name in form.second_unit_fields if name in form.fields],
             'wholesale_fields': [form[n] for n in ('allow_wholesale', 'wholesale_price', 'wholesale_min_quantity')],
             'additional_fields': [form[n] for n in form.custom_field_names],
             'required_details': form.has_required_custom_fields,
             'unit_rules': rules,
-            'batch_token': signing.dumps({'tenant': organization.pk, 'actor': request.user.pk, 'key': str(uuid4())}, salt='product-batch'),
+            'batch_token': signing.dumps({
+                'tenant': organization.pk, 'actor': request.user.pk, 'key': str(uuid4()),
+                'purchase_modal': purchase_modal, 'limit': limit,
+            }, salt='product-batch'),
         })
         return render(request, 'products/product_workspace.html', context)
     try:
         token = signing.loads(request.POST.get('batch_token', ''), salt='product-batch', max_age=86400)
-        if token['tenant'] != organization.pk or token['actor'] != request.user.pk:
+        if (token['tenant'] != organization.pk or token['actor'] != request.user.pk
+                or token.get('purchase_modal', False) != purchase_modal):
             raise ValueError('Invalid submission token.')
         # Serialize replay checks and validation together. Otherwise an identical
         # manual-SKU retry can see the first commit during form validation and
         # incorrectly report a duplicate before reaching the receipt check.
         Organization.objects.select_for_update().get(pk=organization.pk)
         rows = json.loads(request.POST.get('rows', 'null'))
-        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_ROWS:
-            raise ValueError('Enter between 1 and 200 rows.')
+        limit = token.get('limit', MAX_ROWS)
+        if not isinstance(rows, list) or not 1 <= len(rows) <= limit:
+            raise ValueError(f'Enter between 1 and {limit} rows.')
         if len(request.FILES) > MAX_IMAGE_COUNT or sum(f.size for f in request.FILES.values()) > MAX_IMAGES:
             raise ValueError('Use at most 50 pictures, totaling 24 MB or smaller.')
         fingerprint = submission_fingerprint(rows, request.FILES)
@@ -205,18 +226,21 @@ def product_workspace(request):
         if prior:
             if prior.metadata.get('fingerprint') != fingerprint:
                 return JsonResponse({'message': 'Submission key was already used with different content.'}, status=409)
+            if purchase_modal:
+                return purchase_products_response(request, prior.metadata['product_ids'], replayed=True)
             return JsonResponse({'redirect': reverse('product-list'), 'replayed': True})
         ids = [r['id'] for r in rows]
         if any(not isinstance(i, str) or not i.isalnum() or len(i) > 64 for i in ids) or len(set(ids)) != len(ids):
             raise ValueError('Invalid row identifiers.')
         forms_to_save, errors, explicit_skus = [], {}, set()
-        baseline = workspace_form(organization, request.user)
+        baseline = workspace_form(organization, request.user, purchase_modal=purchase_modal)
         for row in rows:
             values = row['values']
             if not isinstance(values, dict) or any(isinstance(v, (dict, list)) for v in values.values()):
                 raise ValueError('Invalid cell values.')
             form = workspace_form(organization, request.user, values,
                                   {'image': request.FILES[row['id']]} if row['id'] in request.FILES else {},
+                                  purchase_modal=purchase_modal,
                                   can_configure_second_unit=baseline.can_configure_second_unit)
             meaningful = meaningful_row(values, baseline) or row['id'] in request.FILES
             if not meaningful:
@@ -234,7 +258,10 @@ def product_workspace(request):
             return JsonResponse({'errors': errors}, status=400)
         if not forms_to_save:
             raise ValueError('Enter at least one product.')
-        created = save_product_batch(organization=organization, actor=request.user, forms_to_save=forms_to_save, batch_key=token['key'], fingerprint=fingerprint)
+        product_ids = save_product_batch(organization=organization, actor=request.user, forms_to_save=forms_to_save, batch_key=token['key'], fingerprint=fingerprint)
+        if purchase_modal:
+            return purchase_products_response(request, product_ids, replayed=False)
+        created = bool(product_ids)
         if created:
             messages.success(request, f'{len(forms_to_save)} products created. Stock remains unchanged.')
         return JsonResponse({'redirect': reverse('product-list'), 'count': len(forms_to_save), 'replayed': not created})
@@ -244,9 +271,30 @@ def product_workspace(request):
         return JsonResponse({'message': '; '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)}, status=400)
 
 
+def purchase_products_response(request, product_ids, *, replayed):
+    from inventory.purchase_products import packaging_prefetch, purchase_product_result
+
+    organization = require_organization(request)
+    products = {
+        product.pk: product
+        for product in Product.objects.filter(
+            tenant=organization, pk__in=product_ids, is_active=True, track_stock=True,
+            item_type=Product.ItemType.PHYSICAL,
+        ).select_related('sales_unit').prefetch_related(packaging_prefetch(organization))
+    }
+    include_cost = has_tenant_permission(
+        request.user, organization, PermissionCode.COST_REPORT_VIEW, membership=request.membership,
+    )
+    return JsonResponse({
+        'products': [purchase_product_result(products[pk], include_cost=include_cost)
+                     for pk in product_ids if pk in products],
+        'unavailable_count': len(product_ids) - len(products),
+        'replayed': replayed,
+    })
+
+
 def save_product_batch(*, organization, actor, forms_to_save, batch_key, fingerprint=None):
     """Persist validated product forms, audit and custom fields as one aggregate."""
-    from users.permissions import has_tenant_permission
     if not has_tenant_permission(actor, organization, PermissionCode.PRODUCTS_CREATE):
         raise PermissionDenied("Insufficient permissions.")
     if not 1 <= len(forms_to_save) <= MAX_ROWS:
@@ -254,6 +302,7 @@ def save_product_batch(*, organization, actor, forms_to_save, batch_key, fingerp
     if any(form.organization != organization or form.actor != actor for _, form in forms_to_save):
         raise PermissionDenied('Batch forms must belong to the active business and actor.')
     stored = []
+    product_ids = {}
     try:
         with transaction.atomic():
             # A tenant row lock serializes both SKU allocation and token consumption.
@@ -263,7 +312,7 @@ def save_product_batch(*, organization, actor, forms_to_save, batch_key, fingerp
             if prior:
                 if prior.metadata.get('fingerprint') != fingerprint:
                     raise ValidationError('Submission key was already used with different content.')
-                return False
+                return prior.metadata.get('product_ids', [])
             # Explicit SKUs reserve their names before automatic allocation.
             for row, form in sorted(forms_to_save, key=lambda pair: not bool(str(pair[0]['values'].get('sku', '')).strip())):
                 product = form.save(commit=False)
@@ -285,10 +334,13 @@ def save_product_batch(*, organization, actor, forms_to_save, batch_key, fingerp
                 CustomFieldService.save_custom_field_values(product, form.cleaned_data, user=actor)
                 audit(organization=organization, actor=actor, action='inventory.product.created', obj=product,
                       new_value={'sku': product.sku, 'name': product.name, 'item_type': product.item_type, 'has_image': bool(product.image)})
+                product_ids[row['id']] = product.pk
+            ordered_ids = [product_ids[row['id']] for row, _ in forms_to_save]
             audit(organization=organization, actor=actor, action='inventory.products.batch_created', obj=organization,
-                  metadata={'batch_key': batch_key, 'count': len(forms_to_save), 'fingerprint': fingerprint})
+                  metadata={'batch_key': batch_key, 'count': len(ordered_ids), 'fingerprint': fingerprint,
+                            'product_ids': ordered_ids})
     except Exception:
         for storage, name in stored:
             storage.delete(name)
         raise
-    return True
+    return ordered_ids

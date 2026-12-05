@@ -1,5 +1,6 @@
 from django.shortcuts import render, get_object_or_404, redirect
 from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView
+from django.utils.cache import add_never_cache_headers
 from django.urls import reverse, reverse_lazy
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.decorators import login_required
@@ -239,6 +240,14 @@ class ProductCreateView(CustomFieldPageContextMixin, LoginRequiredMixin, CreateV
     def dispatch(self, request, *args, **kwargs):
         require_organization(request)
         require_permission(request, PermissionCode.PRODUCTS_CREATE)
+        if request.GET.get('purchase_modal') == 'workspace' and request.method in ('GET', 'POST'):
+            from .workspace import product_workspace
+
+            require_permission(request, PermissionCode.PURCHASES_CREATE)
+            response = product_workspace(request, purchase_modal=True)
+            response['X-Frame-Options'] = 'SAMEORIGIN'
+            add_never_cache_headers(response)
+            return response
         if request.GET.get('purchase_modal') != '1' and (request.method == 'GET' or 'rows' in request.POST):
             from .workspace import product_workspace
             return product_workspace(request)

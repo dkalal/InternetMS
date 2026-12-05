@@ -53,6 +53,7 @@ from .forms import (
     SupplierPaymentForm,
 )
 from .imports import commit_import, template_workbook, validate_workbook, workbook_bytes
+from .purchase_products import packaging_meta, packaging_prefetch, purchase_product_result
 from .models import (
     Cart,
     CartLine,
@@ -553,7 +554,7 @@ def purchase_product_search(request):
             | Q(brand__icontains=query)
             | Q(model_number__icontains=query)
         )
-    products = products.select_related('sales_unit').prefetch_related(_packaging_prefetch(organization)).order_by('name', 'sku', 'pk')
+    products = products.select_related('sales_unit').prefetch_related(packaging_prefetch(organization)).order_by('name', 'sku', 'pk')
     start = (page - 1) * PURCHASE_PRODUCT_SEARCH_PAGE_SIZE
     rows = list(products[start:start + PURCHASE_PRODUCT_SEARCH_PAGE_SIZE + 1])
     more = len(rows) > PURCHASE_PRODUCT_SEARCH_PAGE_SIZE
@@ -563,21 +564,7 @@ def purchase_product_search(request):
     )
     return JsonResponse({
         'results': [
-            {
-                'id': product.pk,
-                'text': str(product),
-                'name': product.name,
-                'sku': product.sku,
-                'unit': product.sales_unit.label if product.sales_unit_id else product.get_measure_unit_display(),
-                'unit_id': product.sales_unit_id,
-                'brand': product.brand,
-                'model_number': product.model_number,
-                'serialized': product.is_serialized,
-                'expiry': product.track_expiry,
-                'selling_price': str(product.selling_price),
-                **_packaging_meta(product, include_cost=can_view_costs),
-                **({'buying_price': str(product.buying_price)} if can_view_costs else {}),
-            }
+            purchase_product_result(product, include_cost=can_view_costs)
             for product in rows[:PURCHASE_PRODUCT_SEARCH_PAGE_SIZE]
         ],
         'pagination': {'page': page, 'more': more},
@@ -734,7 +721,7 @@ def _quick_product_response(product, *, status):
         'id': product.pk, 'text': str(product), 'name': product.name, 'sku': product.sku,
         'unit': product.sales_unit.label, 'serialized': product.is_serialized,
         'expiry': product.track_expiry,
-                **_packaging_meta(product),
+        **packaging_meta(product),
     }}, status=status)
 
 
@@ -779,24 +766,6 @@ def purchase_supplier_quick_create(request):
     }, status=201)
 
 
-def _packaging_prefetch(organization):
-    from django.db.models import Prefetch
-    from products.models import ProductPackaging
-    return Prefetch('packaging_definitions', queryset=ProductPackaging.objects.unscoped().filter(
-        tenant=organization, is_active=True, unit__is_active=True, unit__tenant=organization).select_related('unit').order_by('pk'),
-        to_attr='available_purchase_packages')
-
-
-def _packaging_meta(product, *, include_cost=False):
-    from .packaging_receipts import packaging_options
-    options = packaging_options(product)
-    if include_cost:
-        for option in options:
-            option['estimated_buying_cost'] = str(product.buying_price * Decimal(option['factor']))
-    return {'packaging_enabled': product.packaging_enabled, 'packaging_version': product.packaging_version,
-            'packaging_options': options}
-
-
 def _purchase_product_meta(organization, formset, *, include_cost=False):
     product_ids = {
         form.instance.product_id
@@ -808,7 +777,7 @@ def _purchase_product_meta(organization, formset, *, include_cost=False):
             'name': product.name,
             'serialized': product.is_serialized,
             'expiry': product.track_expiry,
-            **_packaging_meta(product, include_cost=include_cost),
+            **packaging_meta(product, include_cost=include_cost),
             'sku': product.sku,
             'base_unit': product.sales_unit.label if product.sales_unit_id else product.get_measure_unit_display(),
             'selling_price': str(product.selling_price),
@@ -820,7 +789,7 @@ def _purchase_product_meta(organization, formset, *, include_cost=False):
             is_active=True,
             item_type=Product.ItemType.PHYSICAL,
             track_stock=True,
-        ).select_related('sales_unit').prefetch_related(_packaging_prefetch(organization)).order_by('name')
+        ).select_related('sales_unit').prefetch_related(packaging_prefetch(organization)).order_by('name')
     }
 
 

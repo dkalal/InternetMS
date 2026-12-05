@@ -3,7 +3,18 @@
 const form=document.querySelector('#product-workspace'); if(!form)return;
 const body=document.querySelector('#product-rows'), template=document.querySelector('#product-row-template');
 const rules=JSON.parse(document.querySelector('#product-unit-rules').textContent);
+const purchaseModal = form.hasAttribute('data-purchase-modal');
+const rowLimit = Number(form.dataset.rowLimit);
+const saveButton = document.querySelector('#create-products');
+const cancelButton = document.querySelector('[data-cancel-purchase-products]');
 let dirty=false,saving=false,serial=0,selected=null;
+
+function notifyPurchase(type, data = {}) {
+  if (purchaseModal) window.parent.postMessage({type, ...data}, location.origin);
+}
+
+cancelButton?.addEventListener('click', () => notifyPurchase('jims-purchase-modal-close'));
+form.addEventListener('jims:discard', () => { dirty = false; });
 const rows=()=>[...body.querySelectorAll('.product-entry')];
 const controls=row=>[...row.querySelectorAll('[data-field]'),...row.nextElementSibling.querySelectorAll('[data-field]')];
 const value=c=>c.type==='checkbox'?c.checked:c.value;
@@ -11,8 +22,8 @@ const activeControls = row => controls(row).filter(control =>
   !control.closest('[data-second-unit-fields][hidden]'));
 const values=row=>Object.fromEntries(activeControls(row).filter(c=>c.type!=='file').map(c=>[c.dataset.field,value(c)]));
 function meaningful(row){return activeControls(row).some(c=>c.type==='file'?c.files.length:JSON.stringify(value(c))!==c.dataset.initial);}
-function update(){const count=rows().filter(meaningful).length;document.querySelector('#product-count').textContent=`${count} products entered · ${dirty?'Unsaved':'Ready'}`;document.querySelector('#create-products').textContent=`Create ${count} product${count===1?'':'s'}`;rows().forEach((r,i)=>{r.querySelector('.row-number').textContent=i+1;controls(r).forEach(c=>c.setAttribute('aria-label',`Row ${i+1}: ${c.dataset.field.replaceAll('_',' ')}`));});}
-function add(){if(rows().length>=200)throw Error('Maximum 200 rows.');const fragment=template.content.cloneNode(true),row=fragment.querySelector('.product-entry');row.dataset.id='r'+(++serial);
+function update(){notifyPurchase('jims-purchase-products-dirty', {dirty});const count=rows().filter(meaningful).length;document.querySelector('#product-count').textContent=`${count} products entered · ${dirty?'Unsaved':'Ready'}`;document.querySelector('#create-products').textContent=`Create ${count} product${count===1?'':'s'}`;rows().forEach((r,i)=>{r.querySelector('.row-number').textContent=i+1;controls(r).forEach(c=>c.setAttribute('aria-label',`Row ${i+1}: ${c.dataset.field.replaceAll('_',' ')}`));});}
+function add(){if(rows().length>=rowLimit)throw Error(`Maximum ${rowLimit} rows.`);const fragment=template.content.cloneNode(true),row=fragment.querySelector('.product-entry');row.dataset.id='r'+(++serial);
 const ids = new Map();
 fragment.querySelectorAll('[id]').forEach(element => {
   const old = element.id;
@@ -28,7 +39,7 @@ fragment.querySelectorAll('label[for],[aria-describedby],[aria-labelledby]').for
 body.append(fragment);controls(row).forEach(c=>{c.id=`${row.dataset.id}-${c.dataset.field}`;c.name=c.id;c.setAttribute('aria-label',`Row ${serial}: ${c.dataset.field.replaceAll('_',' ')}`);c.dataset.initial=JSON.stringify(value(c));const label=c.parentElement.querySelector('label');if(label)label.htmlFor=c.id;});row.querySelectorAll('[data-col]').forEach(c=>{c.dataset.label=document.querySelector(`thead [data-col=${c.dataset.col}]`).textContent;const toggle=document.querySelector(`[data-column=${c.dataset.col}]`);c.hidden=toggle&&!toggle.checked;});update();return row;}
 function release(row){const image=row.querySelector('img');if(image?.dataset.url)URL.revokeObjectURL(image.dataset.url);}
 function applyUnits(row){const fields=controls(row),category=fields.find(c=>c.dataset.field==='catalog_category'),unit=fields.find(c=>c.dataset.field==='sales_unit'),rule=rules[category.value];[...unit.options].forEach(o=>o.disabled=!!(o.value&&rule&&!rule.allowed.includes(Number(o.value))));if(!unit.value&&rule?.default)unit.value=rule.default;const problem=unit.selectedOptions[0]?.dataset.invalid?'Unknown or ambiguous sales unit.':unit.selectedOptions[0]?.disabled?'Select a unit allowed by this category.':'';unit.setCustomValidity(problem);unit.parentElement.querySelector('.cell-error').textContent=problem;}
-for(let i=0;i<5;i++)add();
+for(let i=0;i<Math.min(purchaseModal ? 1 : 5, rowLimit);i++)add();
 document.querySelector('#add-product-row').onclick=()=>{try{add();}catch(e){alert(e.message);}};
 body.addEventListener('focusin',e=>{if(e.target.dataset.field && e.target.closest('.product-entry'))selected=e.target;});
 body.addEventListener('change', event => {
@@ -70,7 +81,7 @@ function paste(text, target) {
     throw Error('Pasted columns exceed the available columns.');
   }
   const start = target ? rows().indexOf(target.closest('.product-entry')) : 0;
-  if (start < 0 || start + data.length > 200) throw Error('Paste exceeds 200 rows.');
+  if (start < 0 || start + data.length > rowLimit) throw Error(`Paste exceeds ${rowLimit} rows.`);
   const changes = [];
   data.forEach((row, i) => row.forEach((text, j) => {
     const name = names[j];
@@ -123,7 +134,134 @@ document.querySelector('#apply-product-paste').onclick = () => {
     document.querySelector('#product-paste-error').textContent = error.message;
   }
 };
-form.onsubmit=async e=>{e.preventDefault();if(saving)return;const active=rows().filter(meaningful),summary=document.querySelector('#batch-errors');summary.textContent='';document.querySelectorAll('.cell-error,.details-errors').forEach(c=>c.textContent='');controlsInBody().forEach(c=>c.removeAttribute('aria-invalid'));if(!active.length){summary.textContent='Enter at least one product.';return;}const payload=new FormData();payload.append('csrfmiddlewaretoken',form.querySelector('[name=csrfmiddlewaretoken]').value);payload.append('batch_token',form.querySelector('[name=batch_token]').value);payload.append('rows',JSON.stringify(active.map(row=>({id:row.dataset.id,values:values(row)}))));active.forEach(row=>{const file=row.querySelector('input[type=file]')?.files[0];if(file)payload.append(row.dataset.id,file);});saving=true;document.querySelector('#create-products').disabled=true;try{const response=await fetch(location.href,{method:'POST',body:payload});const result=await response.json();if(response.ok){dirty=false;location.assign(result.redirect);return;}summary.textContent=result.message||`${Object.keys(result.errors||{}).length} rows need attention. No products were saved.`;let first=null;Object.entries(result.errors||{}).forEach(([id,fields])=>{const row=rows().find(r=>r.dataset.id===id);Object.entries(fields).forEach(([name,errors])=>{const c=controls(row).find(c=>c.dataset.field===name);if(!c){summary.textContent+=' '+errors.map(e=>e.message).join(' ');return;}c.setAttribute('aria-invalid','true');c.closest('td,.detail-field').querySelector('.cell-error').textContent=errors.map(e=>e.message).join(' ');if(c.closest('details'))c.closest('details').open=true;if(c.closest('.product-detail-row')){row.nextElementSibling.hidden=false;row.querySelector('[data-details]').setAttribute('aria-expanded','true');row.querySelector('.details-errors').textContent='Needs attention';}const cell=c.closest('[data-col]');if(cell){const toggle=document.querySelector(`[data-column=${cell.dataset.col}]`);if(toggle){toggle.checked=true;toggle.dispatchEvent(new Event('change',{bubbles:true}));}}first||=c;});});(first||summary).focus();}catch(error){summary.textContent='Could not confirm saving. Your entries and pictures are retained. Retry this submission safely.';}finally{saving=false;document.querySelector('#create-products').disabled=false;}};
+
+const categoryDialog = document.querySelector('[data-catalog-category-dialog]');
+if (categoryDialog) {
+  const categoryForm = categoryDialog.querySelector('form');
+  const categoryError = categoryForm.querySelector('[role=alert]');
+  const categorySave = categoryForm.querySelector('[type=submit]');
+  document.querySelector('[data-open-catalog-category]').addEventListener('click', () => {
+    categoryError.textContent = '';
+    categoryDialog.showModal();
+  });
+  categoryForm.querySelector('[data-cancel-catalog-category]').addEventListener('click', () => {
+    if (!categorySave.disabled) categoryDialog.close();
+  });
+  categoryDialog.addEventListener('cancel', event => {
+    if (categorySave.disabled) event.preventDefault();
+  });
+  categoryForm.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (categorySave.disabled) return;
+    categorySave.disabled = true;
+    categoryError.textContent = '';
+    try {
+      const payload = new FormData(categoryForm);
+      payload.append('csrfmiddlewaretoken', form.querySelector('[name=csrfmiddlewaretoken]').value);
+      const response = await fetch(categoryForm.dataset.createUrl, {method: 'POST', body: payload});
+      const result = await response.json();
+      if (!response.ok) {
+        categoryError.textContent = Object.values(result.errors || {}).flat()
+          .map(error => error.message).join(' ') || 'Could not save the category.';
+        return;
+      }
+      const category = result.category;
+      const defaultUnit = category.default_unit.id;
+      rules[category.id] = {allowed: [defaultUnit], default: defaultUnit};
+      template.content.querySelector('[data-field=catalog_category]').add(new Option(category.text, category.id));
+      rows().forEach(row => row.querySelector('[data-field=catalog_category]').add(new Option(category.text, category.id)));
+      const row = selected?.isConnected ? selected.closest('.product-entry') : rows()[0];
+      categoryForm.reset();
+      categoryDialog.close();
+      if (row) {
+        row.querySelector('[data-field=catalog_category]').value = category.id;
+        row.querySelector('[data-field=sales_unit]').value = defaultUnit;
+        applyUnits(row);
+        dirty = true;
+        update();
+        row.querySelector('[data-field=catalog_category]').focus();
+      }
+    } catch (error) {
+      categoryError.textContent = 'Could not save the category. Check your connection and try again.';
+    } finally {
+      categorySave.disabled = false;
+    }
+  });
+}
+
+form.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (saving) return;
+  const active = rows().filter(meaningful);
+  const summary = document.querySelector('#batch-errors');
+  summary.textContent = '';
+  document.querySelectorAll('.cell-error,.details-errors').forEach(cell => { cell.textContent = ''; });
+  controlsInBody().forEach(control => control.removeAttribute('aria-invalid'));
+  if (!active.length) {
+    summary.textContent = 'Enter at least one product.';
+    summary.focus();
+    return;
+  }
+
+  const payload = new FormData();
+  payload.append('csrfmiddlewaretoken', form.querySelector('[name=csrfmiddlewaretoken]').value);
+  payload.append('batch_token', form.querySelector('[name=batch_token]').value);
+  payload.append('rows', JSON.stringify(active.map(row => ({id: row.dataset.id, values: values(row)}))));
+  active.forEach(row => {
+    const file = row.querySelector('input[type=file]')?.files[0];
+    if (file) payload.append(row.dataset.id, file);
+  });
+
+  saving = saveButton.disabled = true;
+  if (cancelButton) cancelButton.disabled = true;
+  notifyPurchase('jims-purchase-products-saving', {saving});
+  try {
+    const response = await fetch(location.href, {method: 'POST', body: payload});
+    const result = await response.json();
+    if (response.ok) {
+      dirty = false;
+      if (purchaseModal) notifyPurchase('jims-purchase-products-created', result);
+      else location.assign(result.redirect);
+      return;
+    }
+    summary.textContent = result.message || `${Object.keys(result.errors || {}).length} rows need attention. No products were saved.`;
+    let first = null;
+    Object.entries(result.errors || {}).forEach(([id, fields]) => {
+      const row = active.find(candidate => candidate.dataset.id === id);
+      if (!row?.isConnected) return;
+      Object.entries(fields).forEach(([name, errors]) => {
+        const control = controls(row).find(candidate => candidate.dataset.field === name);
+        const message = errors.map(error => error.message).join(' ');
+        if (!control) {
+          summary.textContent += ' ' + message;
+          return;
+        }
+        control.setAttribute('aria-invalid', 'true');
+        control.closest('td,.detail-field').querySelector('.cell-error').textContent = message;
+        if (control.closest('details')) control.closest('details').open = true;
+        if (control.closest('.product-detail-row')) {
+          row.nextElementSibling.hidden = false;
+          row.querySelector('[data-details]').setAttribute('aria-expanded', 'true');
+          row.querySelector('.details-errors').textContent = 'Needs attention';
+        }
+        const cell = control.closest('[data-col]');
+        const toggle = cell && document.querySelector(`[data-column=${cell.dataset.col}]`);
+        if (toggle) {
+          toggle.checked = true;
+          toggle.dispatchEvent(new Event('change', {bubbles: true}));
+        }
+        first ||= control;
+      });
+    });
+    (first || summary).focus();
+  } catch (error) {
+    summary.textContent = 'Could not confirm saving. Your entries and pictures are retained. Retry this submission safely.';
+  } finally {
+    saving = saveButton.disabled = false;
+    if (cancelButton) cancelButton.disabled = false;
+    notifyPurchase('jims-purchase-products-saving', {saving});
+  }
+});
 let customFieldRow = null;
 body.addEventListener('click', event => {
   if (!event.target.closest('[data-grid-custom-field-open]')) return;

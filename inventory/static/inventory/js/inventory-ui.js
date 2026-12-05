@@ -623,16 +623,29 @@
       var createFrame = createDialog && createDialog.querySelector("[data-create-record-frame]");
       var createTrigger = null;
       var createDirty = false;
+      var createSaving = false;
       if (createDialog && createFrame && purchaseForm) {
         var createTitle = createDialog.querySelector("[data-create-record-title]");
         var createLoading = createDialog.querySelector("[data-create-record-loading]");
         var createClose = createDialog.querySelector("[data-close-create-record]");
+        var createPanel = createDialog.querySelector("[data-create-record-panel]");
+        var createStatus = purchaseForm.querySelector("[data-create-record-status]");
         var supplierSelect = document.getElementById("id_supplier");
 
+        function remainingPurchaseRows() {
+          var importField = purchaseForm.querySelector("[data-import-rows]");
+          try {
+            var imported = importField && importField.value ? JSON.parse(importField.value) : [];
+            if (Array.isArray(imported)) return Math.max(0, 250 - Number(totalForms.value) - imported.length);
+          } catch (error) { /* The draft can contain rejected import data. */ }
+          return 0;
+        }
+
         function closeCreateDialog(force) {
+          if (!force && createSaving) return;
           if (!force && createDirty && !window.confirm("Discard the details entered in this form?")) return;
           try {
-            createFrame.contentDocument.querySelectorAll("form[data-unsaved-form]").forEach(function (form) {
+            createFrame.contentDocument.querySelectorAll("form[data-unsaved-form], form[data-purchase-modal]").forEach(function (form) {
               form.dispatchEvent(new Event("jims:discard"));
             });
           } catch (error) { /* The frame may still be loading. */ }
@@ -642,15 +655,29 @@
           createFrame.removeAttribute("src");
           createFrame.classList.add("hidden");
           createDirty = false;
+          createSaving = createClose.disabled = false;
           if (createTrigger) createTrigger.focus();
+          createTrigger = null;
         }
 
         document.querySelectorAll("[data-create-record-url]").forEach(function (trigger) {
           trigger.addEventListener("click", function (event) {
             event.preventDefault();
+            var url = new URL(trigger.dataset.createRecordUrl, window.location.origin);
+            var isProduct = trigger.dataset.createRecordKind === "product";
+            createStatus.textContent = "";
+            if (isProduct) {
+              var remaining = remainingPurchaseRows();
+              if (!remaining) {
+                createStatus.textContent = "Check the imported rows and the 250-row purchase limit before creating products here.";
+                return;
+              }
+              url.searchParams.set("remaining", String(remaining));
+            }
             createTrigger = trigger;
             createDirty = false;
-            createTitle.textContent = trigger.dataset.createRecordKind === "supplier" ? "New supplier" : "New stock product";
+            createPanel.classList.toggle("purchase-create-products-panel", isProduct);
+            createTitle.textContent = isProduct ? "Add products to purchase" : "New supplier";
             createLoading.classList.remove("hidden");
             createFrame.classList.add("hidden");
             createFrame.title = createTitle.textContent + " form";
@@ -658,7 +685,7 @@
             createDialog.classList.add("flex");
             document.body.classList.add("overflow-hidden");
             createClose.focus();
-            createFrame.src = trigger.dataset.createRecordUrl;
+            createFrame.src = url.href;
           });
         });
         createClose.addEventListener("click", function () { closeCreateDialog(false); });
@@ -673,9 +700,32 @@
           else if (!event.shiftKey && document.activeElement === elements[elements.length - 1]) { event.preventDefault(); elements[0].focus(); }
         });
         window.addEventListener("message", function (event) {
-          if (event.origin === window.location.origin && event.source === createFrame.contentWindow && event.data && event.data.type === "jims-purchase-modal-close") closeCreateDialog(false);
+          if (event.origin !== window.location.origin || event.source !== createFrame.contentWindow || !createTrigger || !event.data) return;
+          var data = event.data;
+          if (data.type === "jims-purchase-modal-close") {
+            closeCreateDialog(false);
+            return;
+          }
+          if (createTrigger.dataset.createRecordKind !== "product") return;
+          if (data.type === "jims-purchase-products-dirty") createDirty = data.dirty;
+          if (data.type === "jims-purchase-products-saving") createSaving = createClose.disabled = data.saving;
+          if (data.type === "jims-purchase-products-created" && Array.isArray(data.products)) {
+            var firstQuantity;
+            var products = data.products.slice(0, remainingPurchaseRows());
+            products.forEach(function (product) {
+              var line = appendLine(product);
+              if (!firstQuantity) firstQuantity = line.querySelector("input[name$='-quantity']");
+            });
+            if (products.length) purchaseForm.dispatchEvent(new Event("input", { bubbles: true }));
+            var unavailable = data.unavailable_count + data.products.length - products.length;
+            createStatus.textContent = products.length + (products.length === 1 ? " product added to this purchase." : " products added to this purchase.");
+            if (unavailable) createStatus.textContent += " " + unavailable + " could not be added. Check the catalog and available purchase rows.";
+            closeCreateDialog(true);
+            if (firstQuantity) firstQuantity.focus();
+          }
         });
         createFrame.addEventListener("load", function () {
+          if (!createTrigger) return;
           var frameDocument;
           try { frameDocument = createFrame.contentDocument; } catch (error) { frameDocument = null; }
           if (!frameDocument) return;
@@ -697,17 +747,20 @@
           }
           createLoading.classList.add("hidden");
           createFrame.classList.remove("hidden");
-          frameDocument.addEventListener("input", function () { createDirty = true; });
-          frameDocument.addEventListener("change", function () { createDirty = true; });
+          if (!frameDocument.querySelector("form[data-purchase-modal]")) {
+            frameDocument.addEventListener("input", function () { createDirty = true; });
+            frameDocument.addEventListener("change", function () { createDirty = true; });
+          }
           frameDocument.addEventListener("keydown", function (event) {
-            if (event.key === "Escape" && !frameDocument.querySelector('[role="dialog"]:not([hidden])')) {
+            if (frameDocument.querySelector('dialog[open], [role="dialog"]:not([hidden]):not(.hidden)')) return;
+            if (event.key === "Escape" && !event.defaultPrevented) {
               event.preventDefault();
               closeCreateDialog(false);
             }
             if (event.key !== "Tab") return;
             var focusable = Array.prototype.filter.call(
-              frameDocument.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-              function (node) { return node.offsetParent !== null; }
+              frameDocument.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]'),
+              function (node) { return node.tabIndex >= 0 && node.offsetParent !== null; }
             );
             if ((event.shiftKey && document.activeElement === createFrame && frameDocument.activeElement === focusable[0]) ||
                 (!event.shiftKey && frameDocument.activeElement === focusable[focusable.length - 1])) {
