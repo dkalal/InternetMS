@@ -20,7 +20,7 @@
   {% if has_movement_history %}
     <div class="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
       <div class="font-semibold">Inventory history protects key settings</div>
-      <p class="mt-1">Item type, sales/stock unit, stock tracking, and serialization are locked because this item already appears in purchasing, inventory, cart, or billing history. To sell it in another unit, create a separate product identity from its detail page.</p>
+      <p class="mt-1">Item type, sales/stock unit, stock tracking, and serialization are locked because this item already appears in purchasing, inventory, cart, or billing history.</p>
     </div>
   {% endif %}
 
@@ -54,6 +54,22 @@
           <div class="w-full min-w-0 sm:w-[140px]">{% include "components/form_field.html" with field=form.sales_unit hide_help=True %}</div>
           <div class="w-full min-w-0 sm:w-[190px]">{% include "components/form_field.html" with field=form.sku %}</div>
         </div>
+        {% if can_manage_selling_units %}
+        <div class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
+          <div>
+            <h3 class="text-sm font-semibold text-slate-950">Selling units</h3>
+            <p class="mt-1 text-xs text-slate-600">Offer a sealed pack and sell by the base unit using the same SKU. Save any product changes before opening unit settings.</p>
+          </div>
+          <a href="{% url 'product-packaging' object.pk %}" class="jims-btn jims-btn-secondary">Manage selling units</a>
+        </div>
+        {% endif %}
+        {% if can_replace_product_unit %}
+        <details class="mt-4 rounded-lg border border-slate-200 p-3">
+          <summary class="cursor-pointer text-sm font-semibold text-slate-700">Advanced options</summary>
+          <p class="mb-2 mt-2 text-xs text-slate-600">Use a new SKU only when permanently replacing the stocked unit. The current product becomes inactive.</p>
+          <a href="{% url 'product-unit-successor' object.pk %}" class="jims-btn jims-btn-secondary">Create replacement product in a new unit</a>
+        </details>
+        {% endif %}
         {% if not form.instance.pk and INVENTORY_CAN_MANAGE_CATEGORIES %}
         <div id="product-new-category" class="mt-3 hidden rounded-lg border border-brand-200 bg-brand-50 p-3" data-new-product-category data-create-url="{% url 'inventory:purchase_category_quick_create' %}">
           <h3 class="text-sm font-semibold text-slate-950">Add new category</h3>

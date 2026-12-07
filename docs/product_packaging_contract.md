@@ -202,8 +202,10 @@ whose sum equals the current base balance exactly and capture unchanged average
 and total value. Mapping creates provenance/container records and audit only, no
 stock-in movement and no value change. If measured quantity differs, perform an
 independent approved adjustment first, then reconcile. Existing stock needing a
-different base unit uses the existing successor-product workflow, never an in-place
-unit edit. Zero-stock activation invents no containers. Retry keys must match the
+different base unit requires stock reconciliation and resolution of open transactions
+before a replacement SKU can be created. Use **Edit Product → Advanced options**
+for that workflow. Use **Edit Product → Manage selling units** for a sealed pack and
+base-unit sales under the same SKU. Zero-stock activation invents no containers. Retry keys must match the
 original payload; changed retries conflict.
 
 Retiring a factor creates a new revision. Old physical containers retain original

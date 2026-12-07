@@ -18,6 +18,35 @@ class ProductUnitTransitionError(ValueError):
 class ProductUnitTransitionService:
     """Create a successor identity without reinterpreting or moving historical stock."""
 
+    @staticmethod
+    def blockers(source: Product) -> list[str]:
+        from billing.models import BillingDocument, BillingLineItem
+        from inventory.models import Cart, CartLine, InventoryBalance, Purchase, PurchaseLine, StockContainer, StockUnit
+
+        blockers = []
+        if not source.is_active:
+            blockers.append('Only an active product can be replaced.')
+        if (
+            source.quantity or source.stock
+            or InventoryBalance.objects.unscoped().filter(product=source).exclude(quantity=0).exists()
+            or StockContainer.objects.unscoped().filter(product=source, remaining_quantity__gt=0).exists()
+            or StockUnit.objects.unscoped().filter(product=source, status=StockUnit.Status.AVAILABLE).exists()
+        ):
+            blockers.append('Reconcile stock to zero before creating a replacement product.')
+        if PurchaseLine.objects.unscoped().filter(product=source, purchase__status=Purchase.Status.DRAFT).exists():
+            blockers.append('Resolve draft purchases before creating a replacement product.')
+        if CartLine.objects.unscoped().filter(product=source, cart__status=Cart.Status.DRAFT).exists():
+            blockers.append('Resolve draft carts before creating a replacement product.')
+        if BillingLineItem.objects.unscoped().filter(product=source).filter(
+            document__document_type__in=(BillingDocument.DocumentType.INVOICE, BillingDocument.DocumentType.QUOTATION),
+            document__status__in=(
+                BillingDocument.Status.DRAFT, BillingDocument.Status.SENT, BillingDocument.Status.ISSUED,
+                BillingDocument.Status.PARTIALLY_PAID, BillingDocument.Status.ACCEPTED, BillingDocument.Status.APPROVED,
+            ),
+        ).exists():
+            blockers.append('Resolve active quotations and open invoices before creating a replacement product.')
+        return blockers
+
     @classmethod
     @transaction.atomic
     def create_successor(
@@ -55,6 +84,10 @@ class ProductUnitTransitionService:
             raise ProductUnitTransitionError('Only a stock-tracked physical product can move to a new unit identity.')
         if not source.has_unit_history():
             raise ProductUnitTransitionError('This product has no transaction history; edit its unit directly instead.')
+
+        blockers = cls.blockers(source)
+        if blockers:
+            raise ProductUnitTransitionError(' '.join(blockers))
 
         unit = UnitOfMeasure.objects.unscoped().filter(pk=values['sales_unit'].pk, tenant=organization, is_active=True).first()
         category = ProductCategory.objects.unscoped().filter(
