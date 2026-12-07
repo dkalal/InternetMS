@@ -683,6 +683,11 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
             self.fields['quantity'].widget.attrs.update({'step': '1', 'min': '1'})
         else:
             self.fields['sale_packaging'].widget = forms.HiddenInput()
+        if self.selected_packaging_product and not self.selected_packaging_product.packaging_enabled:
+            from .models import BoxOpeningRule
+
+            if BoxOpeningRule.includes_product(self.selected_packaging_product):
+                self.fields['quantity'].widget.attrs.update({'step': '1', 'min': '1'})
         self.serials_in_cart = set(CartSerialSelection.objects.filter(
             tenant=organization, cart_line__cart=cart,
         ).exclude(cart_line_id=self.instance.pk).values_list('stock_unit_id', flat=True)) if cart and cart.pk else set()
