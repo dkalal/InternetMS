@@ -73,8 +73,13 @@ def below_cost_message(*, product, net_unit_price: Decimal, actor=None, organiza
 def validate_net_unit_price(*, product, quantity, unit_price, line_discount=Decimal('0'),
                             allocated_document_discount=Decimal('0'), actor=None, organization=None, base_quantity=None):
     quantity = Decimal(quantity or 0)
-    if quantity <= 0:
+    if not quantity.is_finite() or quantity <= 0:
         raise BelowCostError('Sale quantity must be greater than zero.')
+    if quantity != quantity.to_integral_value():
+        from inventory.models import BoxOpeningRule
+
+        if BoxOpeningRule.includes_product(product):
+            raise BelowCostError('Sell linked box and meter SKUs in whole quantities.')
     divisor = Decimal(base_quantity) if base_quantity is not None else quantity
     if not divisor.is_finite() or divisor <= 0:
         raise BelowCostError('Base quantity must be finite and greater than zero.')

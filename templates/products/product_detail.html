@@ -26,6 +26,9 @@
             <a href="{% url 'product-list' %}" class="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
                 Back
             </a>
+            {% if can_open_box and product.is_active and product.box_opening_source %}
+              <a href="{% url 'inventory:box_opening_confirm' product.box_opening_source.pk %}" class="jims-btn jims-btn-secondary">Open one box</a>
+            {% endif %}
             {% if product.item_type == "physical" %}<a href="{% url 'inventory:movement_list' %}?product={{ product.pk }}" class="jims-btn jims-btn-secondary">Movement history</a>{% endif %}
             {% if INVENTORY_CAN_MANAGE_PRODUCTS %}<a href="{% url 'product-update' product.id %}" class="jims-btn jims-btn-primary">
                 Edit

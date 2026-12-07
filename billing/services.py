@@ -877,7 +877,13 @@ class BillingService:
                 promotion = Promotion.objects.unscoped().filter(id=item.promotion_id, organization=organization).first()
                 if promotion is None:
                     raise BillingServiceError("Invalid promotion.")
-            qty = (item.quantity or Decimal("0.00")).quantize(Decimal("0.01"))
+            requested_quantity = item.quantity or Decimal("0.00")
+            if product is not None and requested_quantity.is_finite() and requested_quantity != requested_quantity.to_integral_value():
+                from inventory.models import BoxOpeningRule
+
+                if BoxOpeningRule.includes_product(product):
+                    raise BillingServiceError("Sell linked box and meter SKUs in whole quantities.")
+            qty = requested_quantity.quantize(Decimal("0.01"))
             snapshot = snapshots.get(index, {})
             pricing_mode = item.pricing_mode
             unit = (item.unit_price or Decimal("0.00")).quantize(Decimal("0.01"))

@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import box_opening_views, views
 
 app_name = 'inventory'
 
@@ -33,6 +33,8 @@ urlpatterns = [
     path('stock/containers/<int:pk>/waste/', views.container_waste, name='container_waste'),
     path('invoices/<int:pk>/physical-return/', views.invoice_physical_return, name='invoice_physical_return'),
     path('stock/adjust/', views.stock_adjust, name='stock_adjust'),
+    path('stock/products/<int:pk>/box-opening/', box_opening_views.configure, name='box_opening_configure'),
+    path('stock/box-openings/<int:pk>/confirm/', box_opening_views.confirm, name='box_opening_confirm'),
     path('movements/', views.movement_list, name='movement_list'),
     path('carts/', views.cart_list, name='cart_list'),
     path('carts/new/', views.cart_create, name='cart_create'),

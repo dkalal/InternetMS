@@ -1433,7 +1433,7 @@ def _pos_catalog(request, cart, lines):
     category_id = request.GET.get('category', '').strip()
     cost_movement = StockMovement.objects.filter(tenant_id=cart.tenant_id, product_id=OuterRef('pk'))
     catalog = Product.objects.filter(tenant_id=cart.tenant_id, is_active=True).select_related(
-        'catalog_category', 'inventory_balance', 'sales_unit',
+        'catalog_category', 'inventory_balance', 'sales_unit', 'box_opening_source', 'box_opening_target',
     ).annotate(has_cost_movement=Exists(cost_movement)).order_by('name')
     if query:
         catalog = catalog.filter(Q(name__icontains=query) | Q(sku__icontains=query) | Q(brand__icontains=query) | Q(model_number__icontains=query))
@@ -1475,6 +1475,9 @@ def _render_cart_builder(request, organization, cart, cart_form, payment_form, w
             request.user, organization, PermissionCode.CART_DISCOUNT_APPLY, membership=request.membership,
         ),
         'catalog': catalog, 'query': request.GET.get('q', '').strip(), 'category_id': request.GET.get('category', '').strip(),
+        'can_open_box': has_tenant_permission(
+            request.user, organization, PermissionCode.INVENTORY_OPEN_BOX, membership=getattr(request, 'membership', None),
+        ),
         'categories': ProductCategory.objects.filter(tenant=organization, is_active=True).order_by('name'),
         'can_register_payment': has_tenant_permission(request.user, organization, PermissionCode.PAYMENT_REGISTER, membership=request.membership),
     })
