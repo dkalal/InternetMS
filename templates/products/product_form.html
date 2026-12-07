@@ -14,6 +14,9 @@
       </nav>
       <h1 class="jims-page-title mt-1">{% if form.instance.pk %}Edit {{ form.instance.name }}{% else %}Add product or service{% endif %}</h1>
     </div>
+    {% if form.instance.pk and INVENTORY_CAN_MANAGE_STOCK and INVENTORY_CAN_VIEW_COSTS and form.instance.is_active and form.instance.item_type == 'physical' and form.instance.track_stock and not form.instance.is_serialized and not form.instance.track_expiry and not form.instance.packaging_enabled and not form.instance.box_opening_target %}
+      <a href="{% url 'inventory:box_opening_configure' form.instance.pk %}" class="jims-btn jims-btn-secondary">{% if form.instance.box_opening_source %}Box and meter SKUs{% else %}Link a meter SKU{% endif %}</a>
+    {% endif %}
     {% if not embedded_create %}<a href="{% url 'product-list' %}" class="jims-btn jims-btn-secondary">Back to catalog</a>{% endif %}
   </header>
 

@@ -1,0 +1,41 @@
+{% extends 'base.html' %}
+{% load number_display %}
+{% block title %}Open one box{% endblock %}
+{% block content %}
+{% include "inventory/includes/module_nav.html" %}
+<div class="mx-auto max-w-xl space-y-4">
+  <header>
+    <h1 class="jims-page-title">Open one box</h1>
+    <p class="jims-page-subtitle">{{ rule.box_product.name }} · {{ rule.box_product.sku }}</p>
+  </header>
+  {% if error %}<p class="rounded-lg bg-rose-50 p-4 text-sm text-rose-900" role="alert">{{ error }}</p>{% endif %}
+  <form class="jims-form-section" method="post" data-submit-lock>
+    {% csrf_token %}
+    <input type="hidden" name="confirmation" value="{{ confirmation }}">
+    <input type="hidden" name="next" value="{{ return_to }}">
+    <div class="space-y-4 p-5">
+      <dl class="space-y-3 text-sm">
+        <div class="flex flex-wrap justify-between gap-2">
+          <dt>Sealed boxes</dt>
+          <dd class="font-semibold">{{ boxes|quantity_display }}{% if boxes >= 1 and meters == 0 %} → {{ boxes_after|quantity_display }}{% endif %}</dd>
+        </div>
+        <div class="flex flex-wrap justify-between gap-2">
+          <dt>{{ rule.meter_product.name }} ({{ rule.meter_product.sku }})</dt>
+          <dd class="font-semibold">{{ meters|quantity_display }} m{% if boxes >= 1 and meters == 0 %} → {{ rule.meters_per_box }} m{% endif %}</dd>
+        </div>
+      </dl>
+      {% if meters != 0 %}
+        <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">Use the remaining meters before opening another box.</p>
+      {% elif boxes < 1 %}
+        <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">No sealed box is available to open.</p>
+      {% else %}
+        <p class="text-sm text-slate-600">Open one sealed box after confirming. This records an inventory movement for both SKUs.</p>
+      {% endif %}
+    </div>
+    <div class="jims-form-actions flex flex-wrap justify-end gap-2">
+      <a class="jims-btn jims-btn-secondary" href="{{ return_to }}">Back</a>
+      {% if boxes >= 1 and meters == 0 %}<button class="jims-btn jims-btn-primary" type="submit" data-loading-label="Recording…">Confirm opening</button>{% endif %}
+    </div>
+  </form>
+</div>
+{% endblock %}

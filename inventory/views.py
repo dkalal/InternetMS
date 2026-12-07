@@ -1422,7 +1422,7 @@ def _render_cart_builder(request, organization, cart, cart_form, payment_form, w
     existing_line = CartLine.objects.filter(cart_id=cart.pk, product_id=OuterRef('pk'))
     cost_movement = StockMovement.objects.filter(tenant=organization, product_id=OuterRef('pk'))
     catalog = Product.objects.filter(tenant=organization, is_active=True).select_related(
-        'catalog_category', 'inventory_balance'
+        'catalog_category', 'inventory_balance', 'box_opening_source', 'box_opening_target', 'sales_unit'
     ).annotate(
         in_cart=Exists(existing_line),
         cart_quantity=Subquery(existing_line.values('quantity')[:1]),
@@ -1459,6 +1459,9 @@ def _render_cart_builder(request, organization, cart, cart_form, payment_form, w
             request.user, organization, PermissionCode.CART_DISCOUNT_APPLY, membership=request.membership,
         ),
         'catalog': catalog, 'query': query, 'category_id': category_id,
+        'can_open_box': has_tenant_permission(
+            request.user, organization, PermissionCode.INVENTORY_OPEN_BOX, membership=getattr(request, 'membership', None),
+        ),
         'categories': ProductCategory.objects.filter(tenant=organization, is_active=True).order_by('name'),
         'can_register_payment': has_tenant_permission(request.user, organization, PermissionCode.PAYMENT_REGISTER, membership=request.membership),
     })

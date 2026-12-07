@@ -257,6 +257,67 @@ class InventoryBalance(TenantModel):
         return (self.quantity * self.average_cost).quantize(Decimal('0.01'))
 
 
+class BoxOpeningRule(TenantModel):
+    box_product = models.OneToOneField('products.Product', on_delete=models.PROTECT, related_name='box_opening_source')
+    meter_product = models.OneToOneField('products.Product', on_delete=models.PROTECT, related_name='box_opening_target')
+    meters_per_box = models.PositiveIntegerField()
+    objects = TenantScopedManager()
+
+    @classmethod
+    def includes_product(cls, product):
+        return cls.objects.unscoped().filter(tenant_id=product.tenant_id).filter(
+            Q(box_product_id=product.pk) | Q(meter_product_id=product.pk),
+        ).exists()
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError('A box-opening rule is fixed once linked.')
+        self._sync_tenant()
+        if any(product.tenant_id != self.tenant_id or product.organization_id != self.tenant_id
+               for product in (self.box_product, self.meter_product)):
+            raise ValidationError('Box and meter SKUs must belong to the same tenant as the rule.')
+        return super().save(*args, **kwargs)
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=Q(tenant=models.F('organization'), meters_per_box__gt=0) & ~Q(box_product=models.F('meter_product')),
+                name='box_opening_valid_rule',
+            ),
+        ]
+
+
+class BoxOpening(TenantModel):
+    rule = models.ForeignKey(BoxOpeningRule, on_delete=models.PROTECT, related_name='openings')
+    request_key = models.UUIDField()
+    meters = models.PositiveIntegerField()
+    transferred_cost = models.DecimalField(max_digits=16, decimal_places=6)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+    objects = TenantScopedManager()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['tenant', 'request_key'], name='box_opening_unique_request'),
+            models.CheckConstraint(
+                condition=Q(tenant=models.F('organization'), meters__gt=0, transferred_cost__gte=0),
+                name='box_opening_valid_posting',
+            ),
+        ]
+        indexes = [models.Index(fields=['tenant', 'rule', '-id'], name='box_opening_rule_recent')]
+
+    def save(self, *args, **kwargs):
+        if self.pk:
+            raise ValidationError('Posted box openings are immutable.')
+        self._sync_tenant()
+        if self.rule.tenant_id != self.tenant_id:
+            raise ValidationError('Box opening rule must belong to the same tenant.')
+        return super().save(*args, **kwargs)
+
+    def delete(self, *args, **kwargs):
+        raise ValidationError('Posted box openings are immutable.')
+
+
 class StockAdjustment(TenantModel):
     class Reason(models.TextChoices):
         DAMAGED = 'damaged', 'Damaged'
@@ -291,6 +352,8 @@ class StockMovement(TenantModel):
     class MovementType(models.TextChoices):
         PURCHASE_IN = 'purchase_in', 'Purchase stock in'
         SALE_OUT = 'sale_out', 'Sale stock out'
+        BOX_OPEN_OUT = 'box_open_out', 'Box opening out'
+        BOX_OPEN_IN = 'box_open_in', 'Box opening in'
         ADJUSTMENT_IN = 'adjustment_in', 'Adjustment in'
         ADJUSTMENT_OUT = 'adjustment_out', 'Adjustment out'
         OPENING = 'opening', 'Opening balance'
@@ -302,6 +365,7 @@ class StockMovement(TenantModel):
     unit_cost = models.DecimalField(max_digits=16, decimal_places=6, default=Decimal('0.000000'))
     purchase_line = models.ForeignKey(PurchaseLine, on_delete=models.PROTECT, null=True, blank=True, related_name='stock_movements')
     billing_line = models.ForeignKey('billing.BillingLineItem', on_delete=models.PROTECT, null=True, blank=True, related_name='stock_movements')
+    box_opening = models.ForeignKey(BoxOpening, on_delete=models.PROTECT, null=True, blank=True, related_name='movements')
     adjustment = models.ForeignKey(StockAdjustment, on_delete=models.PROTECT, null=True, blank=True, related_name='movements')
     batch_reference = models.CharField(max_length=100, blank=True, default='')
     expiry_date = models.DateField(null=True, blank=True)
@@ -312,6 +376,20 @@ class StockMovement(TenantModel):
     class Meta:
         ordering = ['-created_at', '-id']
         indexes = [models.Index(fields=['tenant', 'product', 'created_at']), models.Index(fields=['tenant', 'movement_type', 'created_at'])]
+        constraints = [
+            models.UniqueConstraint(
+                fields=['box_opening', 'movement_type'], condition=Q(box_opening__isnull=False),
+                name='box_opening_one_movement_per_type',
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(box_opening__isnull=True) & ~Q(movement_type__in=['box_open_out', 'box_open_in'])
+                    | Q(box_opening__isnull=False, movement_type='box_open_out', quantity=-1)
+                    | Q(box_opening__isnull=False, movement_type='box_open_in', quantity__gt=0)
+                ),
+                name='box_opening_movement_direction',
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         self._sync_tenant()
