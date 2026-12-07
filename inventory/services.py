@@ -25,6 +25,8 @@ from .models import (
     Purchase,
     PurchaseLine,
     StockAdjustment,
+    BoxOpening,
+    BoxOpeningRule,
     StockMovement,
     StockUnit,
 )
@@ -181,11 +183,18 @@ class InventoryService:
         commercial = any(p.packaging_enabled for p in locked_products.values())
         if commercial and not purchase.lines.filter(unit_factor__isnull=False).exists():
             raise InventoryError('Activated products require reviewed commercial purchase snapshots.')
+        box_rules = BoxOpeningRule.objects.unscoped().filter(tenant=organization)
+        box_ids = set(box_rules.filter(box_product_id__in=product_ids).values_list('box_product_id', flat=True))
+        meter_ids = set(box_rules.filter(meter_product_id__in=product_ids).values_list('meter_product_id', flat=True))
         container_count = 0
         normalized_serials: dict[int, list[str]] = {}
         seen_serials: set[str] = set()
         for line in lines:
             product = locked_products[line.product_id]
+            if product.pk in meter_ids:
+                raise InventoryError('Receive sealed boxes under the box SKU. Meter stock comes from opening a box.')
+            if product.pk in box_ids and (not line.quantity.is_finite() or line.quantity != line.quantity.to_integral_value()):
+                raise InventoryError('Receive this box SKU in whole boxes.')
             if product.packaging_enabled:
                 from .packaging_receipts import validate_receipt_line
                 try:
@@ -319,12 +328,19 @@ class InventoryService:
         notes: str = '',
         serial_numbers: list[str] | None = None,
     ):
-        quantity_delta = money(quantity_delta)
-        if quantity_delta == 0:
-            raise InventoryError('Adjustment quantity cannot be zero.')
         if reason not in StockAdjustment.Reason.values:
             raise InventoryError('A valid adjustment reason is required.')
         product, balance = cls._locked_product_and_balance(organization=organization, product_id=product_id)
+        raw_quantity = Decimal(str(quantity_delta or 0))
+        if BoxOpeningRule.includes_product(product) and (
+            not raw_quantity.is_finite() or raw_quantity != raw_quantity.to_integral_value()
+        ):
+            raise InventoryError('Stock adjustments for linked box and meter SKUs must use whole quantities.')
+        quantity_delta = money(raw_quantity)
+        if quantity_delta == 0:
+            raise InventoryError('Adjustment quantity cannot be zero.')
+        if quantity_delta > 0 and BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
+            raise InventoryError('Use box opening to increase stock for this meter SKU.')
         if product.item_type == Product.ItemType.SERVICE or not product.track_stock:
             raise InventoryError('Service/non-stock items cannot be adjusted.')
         new_quantity = stock_quantity(balance.quantity + quantity_delta)
@@ -501,6 +517,7 @@ class InventoryService:
                     packaging_receipt=product.packaging_enabled)
                 quantity = stock_quantity(line.base_quantity if line.unit_factor is not None else line.quantity)
                 pairs = []
+                stock_cost_floor = balance.average_cost
                 if line.unit_factor is not None:
                     try:
                         pairs = validate_selection(organization=organization, line=line,
@@ -537,14 +554,28 @@ class InventoryService:
                     movement_unit_cost = money(cost_total / quantity)
                 else:
                     movement_unit_cost = balance.average_cost
-                    cost_total = (money(balance.quantity * movement_unit_cost)
-                                  - money((balance.quantity - quantity) * movement_unit_cost)
-                                  if line.unit_factor is not None else money(quantity * movement_unit_cost))
+                    if line.unit_factor is not None:
+                        cost_total = money(balance.quantity * movement_unit_cost) - money(
+                            (balance.quantity - quantity) * movement_unit_cost,
+                        )
+                    else:
+                        opening = BoxOpening.objects.unscoped().filter(
+                            tenant=organization, rule__meter_product=product,
+                        ).order_by('-pk').first()
+                        if opening:
+                            # Allocate the original box cost across cuts, including the final rounding residual.
+                            exact_meter_cost = opening.transferred_cost / opening.meters
+                            stock_cost_floor = max(stock_cost_floor, exact_meter_cost)
+                            cost_total = money(balance.quantity * exact_meter_cost) - money(
+                                (balance.quantity - quantity) * exact_meter_cost,
+                            )
+                        else:
+                            cost_total = money(quantity * movement_unit_cost)
 
                 # Compare the actual locked acquisition cost, including selected
                 # serial costs. A stale pre-lock average cannot authorize a loss.
                 # Raising here rolls back receipt/payment, serials and stock.
-                if net_revenue / quantity <= balance.average_cost or net_revenue < cost_total:
+                if net_revenue / quantity <= stock_cost_floor or net_revenue < cost_total:
                     raise InventoryError(
                         f'The net selling amount for {product.name} does not meet the current stock cost requirements. '
                         'Ask an authorized manager to review pricing before payment.'

@@ -126,6 +126,10 @@ class ProductDetailView(CustomFieldPageContextMixin, LoginRequiredMixin, DetailV
         context = super().get_context_data(**kwargs)
         context["custom_fields"] = CustomFieldService.get_custom_field_values(self.object)
         context["has_unit_history"] = self.object.has_unit_history()
+        context['can_open_box'] = has_tenant_permission(
+            self.request.user, self.object.organization, PermissionCode.INVENTORY_OPEN_BOX,
+            membership=getattr(self.request, 'membership', None),
+        )
         context.update(self.get_custom_field_modal_context(target_model="product"))
         return context
 

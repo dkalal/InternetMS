@@ -1,0 +1,33 @@
+{% extends 'base.html' %}
+{% block title %}Link box and meter SKUs{% endblock %}
+{% block content %}
+{% include "inventory/includes/module_nav.html" %}
+<div class="mx-auto max-w-xl space-y-4">
+  <header class="jims-page-header">
+    <div>
+      <h1 class="jims-page-title">Link box and meter SKUs</h1>
+      <p class="jims-page-subtitle">{{ box.name }} · {{ box.sku }}</p>
+    </div>
+  </header>
+  {% if rule %}
+    <div class="jims-panel space-y-3 p-5">
+      <p>Opening one box adds {{ rule.meters_per_box }} m to <strong>{{ rule.meter_product.name }}</strong> ({{ rule.meter_product.sku }}).</p>
+      <a class="jims-btn jims-btn-secondary" href="{% url 'product-update' box.pk %}">Back to edit product</a>
+    </div>
+  {% else %}
+    <form class="jims-form-section" method="post" data-submit-lock>
+      {% csrf_token %}
+      <div class="space-y-4 p-5">
+        <p class="text-sm text-slate-600">Choose an existing meter SKU with zero stock. The link and quantity per box are fixed once saved.</p>
+        {% if form.non_field_errors %}<div class="text-sm text-rose-800" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+        {% include "components/form_field.html" with field=form.meter_sku %}
+        {% include "components/form_field.html" with field=form.meters_per_box %}
+      </div>
+      <div class="jims-form-actions flex flex-wrap justify-end gap-2">
+        <a class="jims-btn jims-btn-secondary" href="{% url 'product-update' box.pk %}">Cancel</a>
+        <button class="jims-btn jims-btn-primary" type="submit" data-loading-label="Saving…">Link SKUs</button>
+      </div>
+    </form>
+  {% endif %}
+</div>
+{% endblock %}

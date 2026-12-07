@@ -172,6 +172,14 @@ export and currency semantics follow [the inventory reports contract](inventory_
 Search scope, valuation provenance, historical loss review and the reporting workspace follow [the reporting follow-up contract](inventory_reports_followup_2026-10-24.md).
 
 
+### Open a box into a separate meter SKU
+
+A manager can link two existing stock-tracked SKUs with distinct base units and a fixed whole
+number of meters per sealed box. Purchases receive whole boxes under the box SKU. A permitted
+Sales or Manager user can post one box opening when the meter SKU balance is zero. This is an
+inventory reclassification after receiving. Each SKU retains its own unit, prices, stock, and
+sales history. See [Box opening](box_opening.md) for posting and rollout details.
+
 ### Completed optional packaging extension
 
 [Phase 4](product_packaging_phase4.md) provides explicit product configuration/count mapping, independent commercial prices, unit-aware cart/API sales, payment-time physical allocation, separate physical return/wastage and base/container reporting. Existing products remain disabled until audited activation. Legacy direct billing HTML directs opted-in products to the unit-aware cart; legacy import templates reject opted-in stock entries and the explicit commercial workbook creates stock-neutral drafts. Commercial snapshots never redefine base stock units or legacy columns. [Rollout and rollback](product_packaging_rollout.md) requires separate production authorization and verified private backup/restore evidence.

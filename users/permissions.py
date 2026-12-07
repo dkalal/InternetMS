@@ -24,6 +24,7 @@ class PermissionCode:
     PRODUCTS_UPDATE = "products.update"
     INVENTORY_VIEW = "inventory.view"
     INVENTORY_ADJUST = "inventory.adjust"
+    INVENTORY_OPEN_BOX = "inventory.open_box"
     PURCHASES_CREATE = "purchases.create"
     REPORTS_VIEW = "reports.view"
     REPORTS_EXPORT = "reports.export"
@@ -132,6 +133,7 @@ PLATFORM_PERMISSIONS = frozenset({
 SALES_BASELINE = frozenset({
     PermissionCode.CUSTOMERS_VIEW, PermissionCode.CUSTOMERS_CREATE, PermissionCode.CUSTOMERS_UPDATE,
     PermissionCode.PACKAGES_VIEW, PermissionCode.PRODUCTS_VIEW, PermissionCode.INVENTORY_VIEW,
+    PermissionCode.INVENTORY_OPEN_BOX,
     PermissionCode.SALES_DOCUMENTS_VIEW_OWN, PermissionCode.SALES_DOCUMENTS_CREATE,
     PermissionCode.QUOTATIONS_UPDATE_OWN_DRAFT, PermissionCode.QUOTATIONS_SEND,
     PermissionCode.INVOICES_UPDATE_OWN_DRAFT, PermissionCode.INVOICES_ISSUE_OWN,
@@ -165,7 +167,8 @@ TENANT_OPERATION_PERMISSIONS = frozenset({
     PermissionCode.CUSTOMERS_ARCHIVE,
     PermissionCode.PACKAGES_VIEW, PermissionCode.PACKAGES_CREATE, PermissionCode.PACKAGES_UPDATE,
     PermissionCode.PRODUCTS_VIEW, PermissionCode.PRODUCTS_CREATE, PermissionCode.PRODUCTS_UPDATE,
-    PermissionCode.INVENTORY_VIEW, PermissionCode.INVENTORY_ADJUST, PermissionCode.PURCHASES_CREATE,
+    PermissionCode.INVENTORY_VIEW, PermissionCode.INVENTORY_ADJUST, PermissionCode.INVENTORY_OPEN_BOX,
+    PermissionCode.PURCHASES_CREATE,
     PermissionCode.REPORTS_VIEW, PermissionCode.REPORTS_EXPORT,
     PermissionCode.USERS_VIEW, PermissionCode.USERS_INVITE, PermissionCode.USERS_UPDATE_ACCESS,
     PermissionCode.USERS_DEACTIVATE, PermissionCode.TENANT_SETTINGS_VIEW,
