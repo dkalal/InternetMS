@@ -70,6 +70,10 @@ def locked_product(*, organization, product_id):
         raise PackagingError('Use a non-serialized stock-tracked physical product for divisible packaging.')
     if not product.sales_unit_id or not product.sales_unit.is_active or product.sales_unit.tenant_id != organization.pk:
         raise PackagingError('Select an active base inventory unit before configuring packaging.')
+    from inventory.models import BoxOpeningRule
+
+    if BoxOpeningRule.includes_product(product):
+        raise PackagingError('This SKU is already linked to a box-opening rule.')
     return product
 
 
