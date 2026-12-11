@@ -1,5 +1,7 @@
 {% load humanize number_display %}
-{% if prices_need_review %}
+{% if has_unavailable_items %}
+  <p class="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="status">Remove unavailable items before finishing this sale.</p>
+{% elif prices_need_review %}
   <div class="space-y-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950">
     <p>Prices have changed. Update the cart prices and check the new total before you continue.</p>
     <form method="post" action="{% url 'inventory:cart_update_prices' cart.pk %}" data-submit-lock>

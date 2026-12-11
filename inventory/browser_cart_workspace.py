@@ -149,9 +149,27 @@ class CartWorkspaceBrowserChecks(fixtures.CartFixture, CartBrowser, StaticLiveSe
         self.assertFalse(Cart.objects.exists())
 
 
-@override_settings(DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
-                   CSRF_COOKIE_SECURE=False, ALLOWED_HOSTS=['localhost', 'testserver'])
+@override_settings(CART_COMMERCIAL_PACKAGING_ENABLED=True, DEBUG=True, SECURE_SSL_REDIRECT=False,
+                   SESSION_COOKIE_SECURE=False, CSRF_COOKIE_SECURE=False, ALLOWED_HOSTS=['localhost', 'testserver'])
 class PackagingCartBrowserChecks(ReceiptFixture, CartBrowser, StaticLiveServerTestCase):
+    @override_settings(CART_COMMERCIAL_PACKAGING_ENABLED=False)
+    def test_disabled_picker_stays_hidden_on_desktop_and_mobile(self):
+        self.line()
+        self.receive()
+        self.client.force_login(self.actor)
+        workspace = self.client.post(reverse('inventory:cart_create')).url
+        with sync_playwright() as playwright:
+            browser, page = self.browser(playwright)
+            page.goto(self.live_server_url + workspace)
+            expect(page.locator(f'[data-pos-product-card="{self.product.pk}"]')).to_have_count(0)
+            expect(page.get_by_text('Select unit and pieces', exact=True)).to_have_count(0)
+            page.set_viewport_size({'width': 390, 'height': 844})
+            page.goto(self.live_server_url + workspace + f'?line=1&product={self.product.pk}')
+            expect(page.get_by_role('heading', name='Product and quantity')).to_be_visible()
+            expect(page.locator('[data-piece-review], [name=sale_packaging]')).to_have_count(0)
+            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'))
+            browser.close()
+
     def test_suggest_and_save_adjusted_meter_quantity(self):
         self.line()
         self.receive()

@@ -1,5 +1,4 @@
 from decimal import Decimal
-from uuid import uuid4
 
 from django import forms
 
@@ -223,93 +222,4 @@ class ProductForm(CustomFieldFormMixin, forms.ModelForm):
                 else:
                     message = f'{label} must be greater than the cost per selected sales unit.'
                 self.add_error(field_name, message)
-        return cleaned
-
-
-class ProductUnitSuccessorForm(forms.Form):
-    """Create a new catalog identity when the business adopts a different stock unit."""
-
-    name = forms.CharField(max_length=200, label='New product name')
-    sku = forms.CharField(max_length=64, label='Product code (SKU)', required=False,
-                          help_text='Generated automatically when saved.', widget=forms.TextInput(attrs={'placeholder': 'Generated on save'}))
-    catalog_category = forms.ModelChoiceField(queryset=ProductCategory.objects.none())
-    sales_unit = forms.ModelChoiceField(queryset=UnitOfMeasure.objects.none(), label='New sales / stock unit')
-    buying_price = forms.DecimalField(max_digits=16, decimal_places=6, min_value=Decimal('0'))
-    selling_price = forms.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'))
-    technician_price = forms.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'), required=False)
-    allow_wholesale = forms.BooleanField(required=False)
-    wholesale_price = forms.DecimalField(max_digits=10, decimal_places=2, min_value=Decimal('0.01'), required=False)
-    wholesale_min_quantity = forms.DecimalField(
-        max_digits=10, decimal_places=2, min_value=Decimal('0.01'), initial=Decimal('1.00'),
-    )
-    reason = forms.CharField(
-        min_length=10,
-        max_length=500,
-        widget=forms.Textarea(attrs={'rows': 3}),
-        help_text='Explain why future purchases and sales need a different unit.',
-    )
-    acknowledge = forms.BooleanField(
-        label='I understand stock is not converted or transferred automatically.',
-    )
-    transition_key = forms.UUIDField(widget=forms.HiddenInput)
-
-    def __init__(self, *args, organization, source_product, **kwargs):
-        self.organization = organization
-        self.source_product = source_product
-        initial = kwargs.setdefault('initial', {})
-        initial.setdefault('name', source_product.name)
-        initial.setdefault('sku', '')
-        initial.setdefault('catalog_category', source_product.catalog_category_id)
-        initial.setdefault('buying_price', source_product.buying_price)
-        initial.setdefault('selling_price', source_product.selling_price)
-        initial.setdefault('technician_price', source_product.technician_price)
-        initial.setdefault('allow_wholesale', source_product.allow_wholesale)
-        initial.setdefault('wholesale_price', source_product.wholesale_price)
-        initial.setdefault('wholesale_min_quantity', source_product.wholesale_min_quantity)
-        initial.setdefault('transition_key', uuid4())
-        super().__init__(*args, **kwargs)
-        self.fields['catalog_category'].queryset = ProductCategory.objects.filter(
-            tenant=organization, is_active=True,
-        ).prefetch_related('allowed_units').order_by('name')
-        self.fields['sales_unit'].queryset = UnitOfMeasure.objects.filter(
-            tenant=organization, is_active=True,
-        ).order_by('name')
-        apply_tailwind(self)
-
-    def clean_sku(self):
-        from .sku import validate_manual_sku
-        try:
-            sku = validate_manual_sku(self.cleaned_data.get('sku'))
-        except forms.ValidationError as exc:
-            raise forms.ValidationError(exc.messages) from exc
-        if sku and Product.objects.unscoped().filter(tenant=self.organization, sku__iexact=sku).exists():
-            raise forms.ValidationError('This SKU is already used in the active business.')
-        return sku
-
-    def clean(self):
-        cleaned = super().clean()
-        unit = cleaned.get('sales_unit')
-        category = cleaned.get('catalog_category')
-        if unit and unit.tenant_id != self.organization.id:
-            self.add_error('sales_unit', 'Select a unit belonging to the active business.')
-        if category and category.tenant_id != self.organization.id:
-            self.add_error('catalog_category', 'Select a category belonging to the active business.')
-        if unit and self.source_product.sales_unit_id == unit.pk:
-            self.add_error('sales_unit', 'Select a different unit. Ordinary price edits belong on the existing product.')
-        if category and unit and not category.allowed_units.filter(pk=unit.pk, is_active=True).exists():
-            self.add_error('sales_unit', 'Select an active unit allowed by the chosen category.')
-
-        floor = cleaned.get('buying_price')
-        for field_name in ('selling_price', 'technician_price'):
-            value = cleaned.get(field_name)
-            if value is not None and floor is not None and value <= floor:
-                self.add_error(field_name, 'Selling prices must be greater than the new unit buying cost.')
-        if cleaned.get('allow_wholesale'):
-            wholesale = cleaned.get('wholesale_price')
-            if wholesale is None:
-                self.add_error('wholesale_price', 'Enter the wholesale price or disable wholesale pricing.')
-            elif floor is not None and wholesale <= floor:
-                self.add_error('wholesale_price', 'Wholesale price must be greater than the new unit buying cost.')
-        else:
-            cleaned['wholesale_price'] = None
         return cleaned

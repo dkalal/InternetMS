@@ -12,7 +12,7 @@ from .tests_packaging_receipts import ReceiptFixture
 from .models import Cart, InventoryBalance, StockContainer
 
 
-@override_settings(DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
+@override_settings(CART_COMMERCIAL_PACKAGING_ENABLED=True, DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
     CSRF_COOKIE_SECURE=False, ALLOWED_HOSTS=['localhost', 'testserver'])
 class PackagingSaleBrowser(ReceiptFixture, StaticLiveServerTestCase):
     @patch('products.packaging.workflows_ready', return_value=True)
@@ -64,11 +64,11 @@ class PackagingSaleBrowser(ReceiptFixture, StaticLiveServerTestCase):
             expect(card.locator('[data-pos-card-price]')).to_have_text('3')
             expect(card.locator('[data-pos-card-quantity]')).to_have_text('In cart: 305 m')
             page.get_by_role('button', name=f'Increase {self.product.name} quantity').click()
-            expect(row.locator('[data-pos-quantity]')).to_have_text('2')
+            expect(row.locator('[data-pos-quantity]')).to_have_value('2')
             expect(card.locator('[data-pos-card-price]')).to_have_text('3')
             expect(card.locator('[data-pos-card-quantity]')).to_have_text('In cart: 610 m')
             page.get_by_role('button', name=f'Decrease {self.product.name} quantity').click()
-            expect(row.locator('[data-pos-quantity]')).to_have_text('1')
+            expect(row.locator('[data-pos-quantity]')).to_have_value('1')
             page.set_viewport_size({'width': 390, 'height': 844})
             self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'))
             self.assertEqual(errors, [])

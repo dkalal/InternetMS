@@ -9,29 +9,42 @@
         <div class="pos-row-thumb" aria-hidden="true">{% if line.product.image %}<img src="{{ line.product.image.url }}" alt="" loading="lazy" class="h-full w-full object-contain">{% else %}<span>{{ line.product.name|slice:":1"|upper }}</span>{% endif %}</div>
         <div class="pos-row-name min-w-0">
           <h3 class="pos-line-name font-semibold text-slate-950" title="{{ line.product.name }}">
-            {% if cart.status == 'draft' %}
+            {% if cart.status == 'draft' and not line.pos_unavailable %}
               <a class="text-brand-700 underline underline-offset-2 hover:text-brand-900 focus-visible:rounded-sm focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-brand-600" href="{% url 'inventory:cart_line_edit' cart.pk line.pk %}" title="Edit cart item">{{ line.product.name }}</a>
             {% else %}
               {{ line.product.name }}
             {% endif %}
           </h3>
           <p class="text-[11px] text-slate-500"><span data-pos-price-mode>{{ line.pos_price_label }}</span> · {{ line.selected_unit_snapshot|default:line.product.get_measure_unit_display }}{% if line.discount_amount %} · Discount {{ line.discount_amount|money_display }} TZS{% endif %}</p>
+          {% if line.pos_unavailable %}<p class="text-xs font-semibold text-amber-900">Unavailable for sale. Remove this item to continue.</p>{% endif %}
           {% if line.pos_updated_price is not None %}<p class="text-xs font-semibold text-amber-900">Current price is TZS {{ line.pos_updated_price|money_display }} per {{ line.selected_unit_snapshot|default:line.product.get_measure_unit_display }}.</p>{% endif %}
           {% if line.pos_pricing_mode == 'retail' and line.product.allow_wholesale and line.product.wholesale_price %}<p class="text-[11px] text-slate-500">Wholesale from {{ line.product.wholesale_min_quantity|quantity_display }} {{ line.product.measure_unit }}</p>{% endif %}
         </div>
-        {% if cart.status == 'draft' and can_apply_line_discount %}<div class="pos-row-edit"><button type="button" class="pos-line-discount-toggle" data-pos-line-discount-toggle aria-expanded="false" aria-controls="pos-line-discount-{{ line.pk }}" aria-label="Edit discount for {{ line.product.name }}" title="Edit item discount">{% include "components/icons/percent.html" only %}</button></div>{% endif %}
+        {% if cart.status == 'draft' and not line.pos_unavailable and can_apply_line_discount %}<div class="pos-row-edit"><button type="button" class="pos-line-discount-toggle" data-pos-line-discount-toggle aria-expanded="false" aria-controls="pos-line-discount-{{ line.pk }}" aria-label="Edit discount for {{ line.product.name }}" title="Edit item discount">{% include "components/icons/percent.html" only %}</button></div>{% endif %}
         <div class="pos-row-quantity">
-          {% if cart.status == 'draft' and not line.product.is_serialized %}
+          {% if cart.status == 'draft' and not line.pos_unavailable and not line.product.is_serialized %}
             <div class="pos-quantity-stepper">
               <form method="post" action="{% url 'inventory:cart_line_adjust' cart.pk %}" data-pos-adjust>{% csrf_token %}<input type="hidden" name="product" value="{{ line.product.pk }}"><input type="hidden" name="line_id" value="{{ line.pk }}"><input type="hidden" name="direction" value="decrease"><button type="submit" aria-label="Decrease {{ line.product.name }} quantity">{% include "components/icons/minus.html" with icon_class="mx-auto h-4 w-4" only %}</button></form>
-              <strong><font size="3"><span data-pos-quantity>{{ line.quantity|quantity_display }}</span></font></strong>
+              <form method="post" action="{% url 'inventory:cart_line_adjust' cart.pk %}" data-pos-adjust data-pos-set-quantity>
+                {% csrf_token %}
+                <input type="hidden" name="product" value="{{ line.product.pk }}">
+                <input type="hidden" name="line_id" value="{{ line.pk }}">
+                <input type="hidden" name="direction" value="set">
+                <input id="pos-quantity-{{ line.pk }}" name="quantity" type="number" min="0.01" step="0.01" max="9999999999.99"
+                       inputmode="decimal" enterkeyhint="done" required value="{{ line.quantity|quantity_display|cut:',' }}" data-pos-quantity
+                       aria-label="Quantity for {{ line.product.name }}" aria-describedby="pos-quantity-error-{{ line.pk }}"
+                       title="Type the quantity and press Enter">
+              </form>
               <form method="post" action="{% url 'inventory:cart_line_adjust' cart.pk %}" data-pos-adjust>{% csrf_token %}<input type="hidden" name="product" value="{{ line.product.pk }}"><input type="hidden" name="line_id" value="{{ line.pk }}"><input type="hidden" name="direction" value="increase"><button type="submit" aria-label="Increase {{ line.product.name }} quantity">{% include "components/icons/plus.html" with icon_class="mx-auto h-4 w-4" only %}</button></form>
             </div>
           {% else %}<strong><font size="3"><span class="text-sm text-slate-600">{{ line.quantity|quantity_display }}</span></font></strong>{% endif %}
         </div>
         <div class="pos-row-unit text-slate-500"><span data-pos-unit-price>{{ line.unit_price|money_display }}</span> <span>TZS</span></div>
         <div class="pos-row-total font-bold text-slate-950"><span data-pos-line-total>{{ line.line_total|money_display }}</span> <span>TZS</span></div>
-        {% if cart.status == 'draft' and can_apply_line_discount %}
+        {% if cart.status == 'draft' and not line.pos_unavailable and not line.product.is_serialized %}
+          <p id="pos-quantity-error-{{ line.pk }}" class="col-span-full text-xs text-rose-700" role="alert" hidden></p>
+        {% endif %}
+        {% if cart.status == 'draft' and not line.pos_unavailable and can_apply_line_discount %}
           <div id="pos-line-discount-{{ line.pk }}" class="pos-line-discount-editor" data-pos-line-discount-panel hidden>
             <p class="text-xs text-slate-600">{{ line.product.name }} · {{ line.quantity|quantity_display }} × {{ line.unit_price|money_display }} TZS. Discount applies to this line only.</p>
             <form method="post" action="{% url 'inventory:cart_line_discount' cart.pk line.pk %}" data-pos-line-discount-form class="pos-line-discount-form">

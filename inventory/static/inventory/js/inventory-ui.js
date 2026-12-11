@@ -1332,11 +1332,18 @@
         if (!form) return;
         event.preventDefault();
         if (adjustPending) return;
-        adjustPending = true;
         var button = form.querySelector("button");
         if (button && button.disabled) return;
+        adjustPending = true;
         if (button) button.disabled = true;
         var token = form.querySelector("input[name='csrfmiddlewaretoken']");
+        var quantityInput = form.querySelector("[data-pos-quantity]");
+        var quantityError = quantityInput && document.getElementById(quantityInput.getAttribute("aria-describedby"));
+        if (quantityError) {
+          quantityError.hidden = true;
+          quantityError.textContent = "";
+          quantityInput.removeAttribute("aria-invalid");
+        }
         fetch(catalogActionUrl(form.action), {
           method: "POST",
           body: new FormData(form),
@@ -1354,11 +1361,19 @@
             return;
           }
           if (!result.response.ok) {
+            if (quantityError) {
+              quantityError.textContent = result.data.message || "Check the quantity and try again.";
+              quantityError.hidden = false;
+              quantityInput.setAttribute("aria-invalid", "true");
+              return;
+            }
             if (result.data.cart_html) updatePos(result.data);
             showPosFeedback(result.data.message || "The cart could not be updated.", "warning");
             return;
           }
+          var restoreQuantityFocus = quantityInput && document.activeElement === quantityInput;
           updatePos(result.data);
+          if (restoreQuantityFocus) document.getElementById(quantityInput.id)?.focus();
           if (result.data.message) showPosFeedback(result.data.message, result.data.level);
         }).catch(function () {
           showPosFeedback("Connection issue. Your cart was not changed; try again.", "warning");

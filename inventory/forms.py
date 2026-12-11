@@ -640,26 +640,36 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
 
     def __init__(self, *args, organization=None, sale_pricing_category=Cart.SalePricingCategory.STANDARD,
                  cart=None, membership=None, **kwargs):
+        from .packaging_sales import cart_line_uses_packaging, cart_packaging_enabled
         from .packaging_transport import expand_fields
+        self.cart_packaging_enabled = cart_packaging_enabled()
         self.transport_error = None
-        try:
-            if args:
-                args = (expand_fields(args[0], 'container_payload'), *args[1:])
-            elif 'data' in kwargs:
-                kwargs['data'] = expand_fields(kwargs['data'], 'container_payload')
-        except forms.ValidationError as exc:
-            self.transport_error = str(exc)
+        if self.cart_packaging_enabled:
+            try:
+                if args:
+                    args = (expand_fields(args[0], 'container_payload'), *args[1:])
+                elif 'data' in kwargs:
+                    kwargs['data'] = expand_fields(kwargs['data'], 'container_payload')
+            except forms.ValidationError as exc:
+                self.transport_error = str(exc)
         self.sale_pricing_category = sale_pricing_category
         self.cart = cart
         self.membership = membership
         super().__init__(*args, organization=organization, **kwargs)
         self.fields['product'].queryset = Product.objects.filter(tenant=organization, is_active=True).order_by('name')
+        self.unavailable_saved_line = False
+        if not self.cart_packaging_enabled:
+            self.fields['product'].queryset = self.fields['product'].queryset.filter(packaging_enabled=False)
+            self.fields.pop('sale_packaging')
+            self.fields.pop('sale_configuration')
+            self.unavailable_saved_line = bool(self.instance.pk and cart_line_uses_packaging(self.instance))
         product_id = str((self.data.get('product') if self.is_bound else self.initial.get('product')) or '')
         self.selected_product = None
         if product_id.isascii() and product_id.isdecimal() and len(product_id) <= 18:
             self.selected_product = self.fields['product'].queryset.select_related(
                 'sales_unit', 'inventory_balance',
             ).filter(pk=product_id).first()
+        if self.selected_product:
             self.fields['serial_units'].queryset = StockUnit.objects.filter(
                 tenant=organization, product_id=product_id, status=StockUnit.Status.AVAILABLE
             ).order_by('serial_number')
@@ -674,8 +684,12 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
         self.suggested_pieces = False
         self.fields['quantity'].label = 'New total quantity' if self.instance.pk else 'Quantity to add'
         self.fields['discount_amount'].label = 'Item discount (TZS)'
-        self.fields['sale_packaging'].choices = [('', 'Base unit')]
-        if self.selected_product and self.selected_product.packaging_enabled:
+        if self.cart_packaging_enabled:
+            self.fields['sale_packaging'].choices = [('', 'Base unit')]
+        self.show_piece_selection = bool(
+            self.cart_packaging_enabled and self.selected_product and self.selected_product.packaging_enabled
+        )
+        if self.show_piece_selection:
             from .packaging_sales import eligible_containers
             from .packaging_receipts import packaging_options
 
@@ -726,8 +740,13 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
             self.fields['quantity'].help_text = (
                 'Enter the quantity in the selected selling unit. Physical pieces are entered in the base unit.'
             )
-        else:
+        elif self.cart_packaging_enabled:
             self.fields['sale_packaging'].widget = forms.HiddenInput()
+        if self.selected_product and not self.selected_product.packaging_enabled:
+            from .models import BoxOpeningRule
+
+            if BoxOpeningRule.includes_product(self.selected_product):
+                self.fields['quantity'].widget.attrs.update({'step': '1', 'min': '1'})
         self.serials_in_cart = set(CartSerialSelection.objects.filter(
             tenant=organization, cart_line__cart=cart,
         ).exclude(cart_line_id=self.instance.pk).values_list('stock_unit_id', flat=True)) if cart and cart.pk else set()
@@ -754,6 +773,8 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
     def suggest_physical_pieces(self):
         from .packaging_sales import sale_snapshot, suggest
 
+        if not self.cart_packaging_enabled:
+            return
         if self.transport_error:
             return
         product = self.selected_product
@@ -789,6 +810,16 @@ class CartLineForm(TenantFormMixin, forms.ModelForm):
 
     def clean(self):
         cleaned = super().clean()
+        if not self.cart_packaging_enabled:
+            from .packaging_sales import CART_REMOVE_UNAVAILABLE_ITEMS
+
+            if self.unavailable_saved_line:
+                self.add_error(None, CART_REMOVE_UNAVAILABLE_ITEMS)
+                return cleaned
+            if any(name.startswith(('sale_packaging', 'sale_configuration', 'container_'))
+                   or name in {'review_selling_unit', 'suggest_pieces'} for name in self.data):
+                self.add_error(None, 'Use the product and quantity fields to add items to this sale.')
+                return cleaned
         if self.transport_error:
             self.add_error(None, self.transport_error)
         if self.is_bound and any(name.startswith('container_') and name != 'container_payload' and name not in self.fields

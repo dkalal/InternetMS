@@ -2,6 +2,7 @@
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Case, IntegerField, Q, Value, When
 from django.utils import timezone
@@ -9,6 +10,24 @@ from django.utils import timezone
 from products.packaging import PackagingError, identifier, whole_quantity
 from products.packaging_models import ProductPackaging
 from .models import ContainerAllocation, ProvisionalContainerAllocation, StockContainer
+
+
+CART_ITEM_UNAVAILABLE = 'This item is unavailable in Cart Builder. Use the Box or Meter SKU configured for box opening.'
+CART_REMOVE_UNAVAILABLE_ITEMS = 'Remove unavailable items from this draft before continuing.'
+
+
+def cart_packaging_enabled():
+    # The original Cart Builder workflow is suspended in favor of box opening.
+    return getattr(settings, 'CART_COMMERCIAL_PACKAGING_ENABLED', False)
+
+
+def cart_line_uses_packaging(line):
+    return (
+        line.product.packaging_enabled
+        or line.packaging_id is not None
+        or line.packaging_version is not None
+        or line.unit_factor is not None
+    )
 
 
 def sale_snapshot(*, organization, product, packaging_id, quantity, version):

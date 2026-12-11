@@ -12,6 +12,25 @@ behavior. No historical conversion or automatic stock multiplication is allowed.
 This contract is subordinate to tenant isolation, permissions, immutable history,
 atomic posting and strict greater-than-cost rules.
 
+## Cart Builder suspension
+
+Cart Builder now uses the separate SKUs in the [box-opening workflow](box_opening.md).
+The commercial-unit and physical-piece picker is disabled by default. Its draft
+mutation, pricing and checkout paths are gated server-side. Products with active
+container-based packaging are absent from the Cart Builder catalog. Existing
+draft lines retain their snapshots and can be removed through the ordinary
+audited draft removal action. Issued documents continue through Billing, and
+posted sales retain their saved results. The suspension requires no schema or
+data change. Legacy implementation tests can explicitly enable
+`CART_COMMERCIAL_PACKAGING_ENABLED` to verify that retained workflow.
+
+The [audited box-opening transition](box_opening.md#transition-existing-container-tracked-stock)
+is the exception to zero-stock packaging deactivation. It applies only after
+verified container counts and document review. It carries one opened
+remainder into the existing meter SKU and reclassifies all intact boxes onto
+the new box SKU in the same transaction. The original container provenance
+and all posted records are preserved.
+
 ## Units, scope and ownership
 
 Each product retains one base inventory unit (`Product.sales_unit`). That unit
@@ -228,12 +247,12 @@ For stocked products require an explicit physical count of individual containers
 whose sum equals the current base balance exactly and capture unchanged average
 and total value. Mapping creates provenance/container records and audit only, no
 stock-in movement and no value change. If measured quantity differs, perform an
-independent approved adjustment first, then reconcile. Existing stock needing a
-different base unit requires stock reconciliation and resolution of open transactions
-before a replacement SKU can be created. Use **Edit Product → Advanced options**
-for that workflow. Use **Edit Product → Manage selling units** for a sealed pack and
-base-unit sales under the same SKU. Zero-stock activation invents no containers. Retry keys must match the
-original payload; changed retries conflict.
+independent approved adjustment first, then reconcile. Packaging activation
+requires a verified base unit. If a product with history has an incorrect base
+unit, stop activation and review the discrepancy through the approved inventory
+reconciliation process. Use **Edit Product → Manage selling units** for sealed
+pack and base-unit sales under the same SKU. Zero-stock activation invents no
+containers. Retry keys must match the original payload; changed retries conflict.
 
 Retiring a factor creates a new revision. Old physical containers retain original
 capacity; matching old sealed boxes remain base-unit saleable but are not sold as

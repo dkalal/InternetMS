@@ -1,4 +1,3 @@
-from datetime import date
 from decimal import Decimal
 import importlib
 from io import BytesIO
@@ -7,20 +6,18 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import get_commands
 from django.db import transaction
 from django.test import TestCase, override_settings
 from django.urls import reverse
 from PIL import Image
 
 from audit.models import AuditLog
-from billing.models import BillingDocument, BillingLineItem
-from customers.models import Customer
 from products.forms import ProductForm
 from products.models import Product, ProductCategory, UnitOfMeasure
-from products.services import ProductUnitTransitionError, ProductUnitTransitionService
-from inventory.models import Cart, CartLine, InventoryBalance, Purchase, PurchaseLine, StockMovement, Supplier
+from inventory.models import InventoryBalance, Purchase, PurchaseLine, StockMovement, Supplier
 from users.models import Organization, UserAccessProfile
 
 
@@ -315,17 +312,12 @@ class ProductStockCostFloorFormTests(TestCase):
         self.assertNotEqual(self.product.sales_unit_id, other_unit.pk)
 
 
-class ProductUnitSuccessorTests(TestCase):
+class ProductUnitWorkflowTests(TestCase):
     def setUp(self):
-        self.organization = Organization.objects.create(name='Unit Transition Tenant', slug='unit-transition')
-        self.other = Organization.objects.create(name='Other Unit Tenant', slug='other-unit-transition')
+        self.organization = Organization.objects.create(name='Product Unit Tenant', slug='product-unit')
         self.manager = User.objects.create_user(username='unit-manager', password='pass')
         UserAccessProfile.objects.create(
             user=self.manager, tenant=self.organization, role=UserAccessProfile.Role.TENANT_ADMIN,
-        )
-        self.sales_user = User.objects.create_user(username='unit-sales', password='pass')
-        UserAccessProfile.objects.create(
-            user=self.sales_user, tenant=self.organization, role=UserAccessProfile.Role.TENANT_STAFF,
         )
         self.meter = UnitOfMeasure.objects.create(
             organization=self.organization, tenant=self.organization, name='Meter', symbol='m',
@@ -343,7 +335,7 @@ class ProductUnitSuccessorTests(TestCase):
             buying_price=Decimal('700'), selling_price=Decimal('2000'),
             quantity=Decimal('0'), stock=0, track_stock=True,
         )
-        InventoryBalance.objects.create(
+        self.balance = InventoryBalance.objects.create(
             organization=self.organization, tenant=self.organization, product=self.source,
             quantity=Decimal('0'), average_cost=Decimal('700'),
         )
@@ -352,182 +344,76 @@ class ProductUnitSuccessorTests(TestCase):
             movement_type=StockMovement.MovementType.OPENING, quantity=Decimal('10'),
             balance_after=Decimal('10'), unit_cost=Decimal('700'), created_by=self.manager,
         )
-
         StockMovement.objects.create(
             organization=self.organization, tenant=self.organization, product=self.source,
             movement_type=StockMovement.MovementType.ADJUSTMENT_OUT, quantity=Decimal('-10'),
             balance_after=Decimal('0'), unit_cost=Decimal('700'), created_by=self.manager,
         )
 
-    def values(self):
-        return {
-            'name': 'CAT6 Cable Box', 'sku': 'CAT6-BOX',
-            'catalog_category': self.category, 'sales_unit': self.box,
-            'buying_price': Decimal('200000'), 'selling_price': Decimal('250000'),
-            'technician_price': None, 'allow_wholesale': False,
-            'wholesale_price': None, 'wholesale_min_quantity': Decimal('1'),
-            'reason': 'Future CAT6 purchasing and sales are by unopened box.',
-        }
-
-    def test_successor_with_blank_sku_uses_shared_sequence(self):
-        values = self.values()
-        values['sku'] = ''
-        successor, created = ProductUnitTransitionService.create_successor(
-            organization=self.organization, source_product_id=self.source.pk,
-            actor=self.manager, transition_key=uuid4(), values=values,
-        )
-        self.assertTrue(created)
-        self.assertEqual(successor.sku, 'PRD-000001')
-        self.assertEqual(successor.quantity, 0)
-
-    def test_service_creates_zero_stock_successor_without_reassigning_history(self):
-        transition_key = uuid4()
-        successor, created = ProductUnitTransitionService.create_successor(
-            organization=self.organization, source_product_id=self.source.pk,
-            actor=self.manager, transition_key=transition_key, values=self.values(),
-        )
-
-        self.assertTrue(created)
-        self.assertEqual(successor.sales_unit, self.box)
-        self.assertEqual(successor.quantity, Decimal('0'))
-        self.assertEqual(successor.stock, 0)
-        self.source.refresh_from_db()
-        self.assertFalse(self.source.is_active)
-        self.movement.refresh_from_db()
-        self.assertEqual(self.movement.product_id, self.source.pk)
-        self.assertFalse(InventoryBalance.objects.filter(product=successor).exists())
-        event = AuditLog.objects.get(action='inventory.product.unit_successor_created')
-        self.assertEqual(event.metadata['successor_product_id'], successor.pk)
-        self.assertFalse(event.metadata['stock_transferred'])
-
-        repeated, repeated_created = ProductUnitTransitionService.create_successor(
-            organization=self.organization, source_product_id=self.source.pk,
-            actor=self.manager, transition_key=transition_key, values=self.values(),
-        )
-        self.assertFalse(repeated_created)
-        self.assertEqual(repeated.pk, successor.pk)
-        self.assertEqual(Product.objects.filter(tenant=self.organization, sku='CAT6-BOX').count(), 1)
-
-    def test_service_rejects_cross_tenant_source(self):
-        with self.assertRaises(PermissionDenied):
-            ProductUnitTransitionService.create_successor(
-                organization=self.other, source_product_id=self.source.pk,
-                actor=self.manager, transition_key=uuid4(), values=self.values(),
-            )
-
-    def test_service_rechecks_permission_outside_the_view(self):
-        with self.assertRaises(PermissionDenied):
-            ProductUnitTransitionService.create_successor(
-                organization=self.organization, source_product_id=self.source.pk,
-                actor=self.sales_user, transition_key=uuid4(), values=self.values(),
-            )
-        self.assertTrue(Product.objects.get(pk=self.source.pk).is_active)
-        self.assertFalse(Product.objects.filter(tenant=self.organization, sku='CAT6-BOX').exists())
-
-    def test_replacement_requires_reconciled_stock(self):
-        InventoryBalance.objects.filter(product=self.source).update(quantity=1)
-        with self.assertRaisesMessage(ProductUnitTransitionError, 'Reconcile stock to zero'):
-            ProductUnitTransitionService.create_successor(
-                organization=self.organization, source_product_id=self.source.pk,
-                actor=self.manager, transition_key=uuid4(), values=self.values(),
-            )
-        self.source.refresh_from_db()
-        self.assertTrue(self.source.is_active)
-        self.assertFalse(Product.objects.filter(tenant=self.organization, sku='CAT6-BOX').exists())
-
-    def test_draft_purchase_blocks_replacement(self):
-        supplier = Supplier.objects.create(tenant=self.organization, company_name='Cable supplier')
-        purchase = Purchase.objects.create(
-            tenant=self.organization, supplier=supplier, reference_number='DRAFT-CABLE',
-            purchase_date=date(2026, 1, 1), created_by=self.manager,
-        )
-        PurchaseLine.objects.create(purchase=purchase, product=self.source, quantity=1, unit_cost=700)
-        with self.assertRaisesMessage(ProductUnitTransitionError, 'Resolve draft purchases'):
-            ProductUnitTransitionService.create_successor(
-                organization=self.organization, source_product_id=self.source.pk,
-                actor=self.manager, transition_key=uuid4(), values=self.values(),
-            )
-        self.source.refresh_from_db()
-        self.assertTrue(self.source.is_active)
-
-    def test_draft_cart_and_active_billing_documents_block_replacement(self):
-        cart = Cart.objects.create(tenant=self.organization, created_by=self.manager)
-        CartLine.objects.create(cart=cart, product=self.source, quantity=1, unit_price=2000)
-        customer = Customer.objects.create(tenant=self.organization, name='Cable buyer')
-        for document_type, status in (
-            (BillingDocument.DocumentType.INVOICE, BillingDocument.Status.ISSUED),
-            (BillingDocument.DocumentType.QUOTATION, BillingDocument.Status.ACCEPTED),
-        ):
-            document = BillingDocument.objects.create(
-                tenant=self.organization, customer=customer, document_type=document_type, number=document_type,
-                issue_date=date(2026, 1, 1), status=status,
-            )
-            BillingLineItem.objects.bulk_create([
-                BillingLineItem(tenant=self.organization, organization=self.organization, product=self.source,
-                                document=document, quantity=1, unit_price=2000),
-            ])
-            with self.subTest(document_type=document_type):
-                with self.assertRaisesMessage(ProductUnitTransitionError, 'Resolve active quotations and open invoices'):
-                    ProductUnitTransitionService.create_successor(
-                        organization=self.organization, source_product_id=self.source.pk,
-                        actor=self.manager, transition_key=uuid4(), values=self.values(),
-                    )
-                BillingDocument.objects.filter(pk=document.pk).update(status=BillingDocument.Status.CANCELLED)
-        with self.assertRaisesMessage(ProductUnitTransitionError, 'Resolve draft carts'):
-            ProductUnitTransitionService.create_successor(
-                organization=self.organization, source_product_id=self.source.pk,
-                actor=self.manager, transition_key=uuid4(), values=self.values(),
-            )
-
-    def test_selling_units_and_replacement_are_reached_from_edit_product(self):
+    def test_edit_keeps_locked_unit_and_selling_units_controls(self):
         self.client.force_login(self.manager)
         packaging_url = reverse('product-packaging', args=[self.source.pk])
-        replacement_url = reverse('product-unit-successor', args=[self.source.pk])
         edit = self.client.get(reverse('product-update', args=[self.source.pk]))
+        self.assertContains(edit, 'Inventory history protects key settings')
+        self.assertTrue(edit.context['form'].fields['sales_unit'].disabled)
         self.assertContains(edit, 'Manage selling units')
         self.assertContains(edit, packaging_url)
-        self.assertContains(edit, replacement_url)
+        self.assertNotContains(edit, 'Advanced options')
+        self.assertNotContains(edit, 'Create replacement product')
+
         detail = self.client.get(reverse('product-detail', args=[self.source.pk]))
         self.assertNotContains(detail, packaging_url)
-        self.assertNotContains(detail, replacement_url)
 
-    def test_manager_can_use_guided_successor_page(self):
-        self.client.login(username='unit-manager', password='pass')
-        url = reverse('product-unit-successor', args=[self.source.pk])
-        response = self.client.get(url)
-        self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Before replacing this product')
-        self.assertFalse(response.context['blockers'])
-
-        data = {
+    def test_retired_url_rejects_get_and_post_without_mutating_catalog_or_stock(self):
+        self.client.force_login(self.manager)
+        url = f"{reverse('product-detail', args=[self.source.pk])}new-unit/"
+        payload = {
             'name': 'CAT6 Cable Box', 'sku': 'CAT6-BOX',
             'catalog_category': self.category.pk, 'sales_unit': self.box.pk,
             'buying_price': '200000', 'selling_price': '250000',
-            'technician_price': '', 'allow_wholesale': '', 'wholesale_price': '',
             'wholesale_min_quantity': '1',
             'reason': 'Future CAT6 purchasing and sales are by unopened box.',
-            'acknowledge': 'on', 'transition_key': response.context['form']['transition_key'].value(),
+            'acknowledge': 'on', 'transition_key': str(uuid4()),
         }
-        response = self.client.post(url, data)
-        successor = Product.objects.get(tenant=self.organization, sku='CAT6-BOX')
-        self.assertRedirects(response, reverse('product-detail', args=[successor.pk]))
+        audit_count = AuditLog.objects.filter(tenant=self.organization).count()
 
-    def test_sales_role_and_cross_tenant_object_are_denied(self):
-        self.client.login(username='unit-sales', password='pass')
-        response = self.client.get(reverse('product-unit-successor', args=[self.source.pk]))
-        self.assertEqual(response.status_code, 403)
+        self.assertEqual(self.client.get(url).status_code, 404)
+        self.assertEqual(self.client.post(url, payload).status_code, 404)
 
-        self.client.login(username='unit-manager', password='pass')
-        foreign_unit = UnitOfMeasure.objects.create(
-            organization=self.other, tenant=self.other, name='Foreign unit',
+        self.source.refresh_from_db()
+        self.balance.refresh_from_db()
+        self.movement.refresh_from_db()
+        self.assertTrue(self.source.is_active)
+        self.assertEqual(self.source.sales_unit_id, self.meter.pk)
+        self.assertEqual(self.balance.quantity, Decimal('0'))
+        self.assertEqual(self.movement.product_id, self.source.pk)
+        self.assertFalse(Product.objects.filter(tenant=self.organization, sku='CAT6-BOX').exists())
+        self.assertEqual(AuditLog.objects.filter(tenant=self.organization).count(), audit_count)
+
+    def test_sample_reconciliation_command_is_retired(self):
+        self.assertNotIn('reconcile_sample_product_unit', get_commands())
+        self.assertIn('audit_product_units', get_commands())
+
+    def test_edit_only_changes_unit_before_transaction_history(self):
+        self.client.force_login(self.manager)
+        unused_product = Product.objects.create(
+            organization=self.organization, tenant=self.organization, name='Unused cable', sku='UNUSED-CABLE',
+            catalog_category=self.category, sales_unit=self.meter, measure_unit=self.meter.label,
+            buying_price=Decimal('700'), selling_price=Decimal('2000'), quantity=Decimal('0'), track_stock=True,
         )
-        foreign = Product.objects.create(
-            organization=self.other, tenant=self.other, name='Foreign product', sku='FOREIGN-UNIT',
-            sales_unit=foreign_unit, measure_unit=foreign_unit.label,
-            buying_price=Decimal('10'), selling_price=Decimal('20'), quantity=Decimal('1'), stock=1,
-        )
-        response = self.client.get(reverse('product-unit-successor', args=[foreign.pk]))
-        self.assertEqual(response.status_code, 404)
+        for product, expected_unit in ((self.source, self.meter), (unused_product, self.box)):
+            with self.subTest(product=product.sku):
+                response = self.client.post(reverse('product-update', args=[product.pk]), {
+                    'name': f'{product.name} updated', 'sku': product.sku, 'item_type': Product.ItemType.PHYSICAL,
+                    'catalog_category': self.category.pk, 'sales_unit': self.box.pk, 'category': product.category,
+                    'buying_price': '700', 'selling_price': '2000', 'wholesale_min_quantity': '1',
+                    'track_stock': 'on', 'is_active': 'on', 'reorder_threshold': '0',
+                })
+                self.assertRedirects(response, reverse('product-list'), fetch_redirect_response=False)
+                product.refresh_from_db()
+                self.assertTrue(product.name.endswith(' updated'))
+                self.assertEqual(product.sales_unit_id, expected_unit.pk)
+                self.assertEqual(product.measure_unit, expected_unit.label)
 
 
 class ProductListViewTests(TestCase):

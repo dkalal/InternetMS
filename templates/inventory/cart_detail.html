@@ -57,7 +57,7 @@
                     <div class="flex h-full items-center justify-center text-4xl font-bold text-brand-700/70">{{ product.name|slice:":1"|upper }}</div>
                   {% endif %}
                   <div class="absolute right-2 top-2">
-                    {% if product.item_type == "service" %}<span class="rounded-full bg-sky-50/95 px-2 py-1 text-xs font-semibold text-sky-800 shadow-sm">Service</span>{% elif product.available_stock > 0 %}<span class="rounded-full bg-emerald-50/95 px-2 py-1 text-xs font-semibold text-emerald-800 shadow-sm">{{ product.available_stock|quantity_display }} in stock</span>{% else %}<span class="rounded-full bg-rose-50/95 px-2 py-1 text-xs font-semibold text-rose-800 shadow-sm">Out of stock</span>{% endif %}
+                    {% if product.item_type == "service" %}<span class="rounded-full bg-sky-50/95 px-2 py-1 text-xs font-semibold text-sky-800 shadow-sm">Service</span>{% elif product.available_stock > 0 %}<span class="rounded-full bg-emerald-50/95 px-2 py-1 text-xs font-semibold text-emerald-800 shadow-sm">{{ product.available_stock|quantity_display }}{% if product.box_opening_source or product.box_opening_target %} {{ product.get_measure_unit_display }}{% endif %} in stock</span>{% else %}<span class="rounded-full bg-rose-50/95 px-2 py-1 text-xs font-semibold text-rose-800 shadow-sm">Out of stock</span>{% endif %}
                   </div>
                 </div>
                 <div class="flex min-w-0 flex-1 flex-col p-2.5">
@@ -65,17 +65,24 @@
                   <div class="min-w-0"><h2 class="pos-product-name font-semibold text-slate-950" title="{{ product.name }}">{{ product.name }}</h2><p class="mt-1 truncate text-xs text-slate-500" title="{{ product.sku|default:'No SKU' }}">{{ product.sku|default:"No SKU" }}</p></div>
                 </div>
                 <p class="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900" role="status" data-pos-price-warning {% if product.pos_ready %}hidden{% endif %}>
-                  {% if product.packaging_enabled %}The stock unit price needs review. You can still check pack prices.{% else %}Pricing review required before this product can be added to a sale.{% endif %}
+                  {% if product.pos_piece_selection %}The stock unit price needs review. You can still check pack prices.{% else %}Pricing review required before this product can be added to a sale.{% endif %}
                 </p>
                 <div class="mt-auto min-w-0 pt-2">
-                  <p class="pos-product-price font-bold text-slate-950"><span data-pos-card-price>{{ product.pos_price|money_display }}</span> <span class="text-xs font-medium text-slate-500">TZS{% if product.packaging_enabled %} per {{ product.get_measure_unit_display }}{% endif %}</span></p>
+                  <p class="pos-product-price font-bold text-slate-950"><span data-pos-card-price>{{ product.pos_price|money_display }}</span> <span class="text-xs font-medium text-slate-500">TZS{% if product.pos_piece_selection %} per {{ product.get_measure_unit_display }}{% endif %}</span></p>
                   <p class="mt-1 text-xs text-slate-500" data-pos-card-price-label>{{ product.pos_price_label }}</p>
-                  <p class="mt-1 text-xs font-medium text-brand-700 {% if not product.in_cart %}hidden{% endif %}" data-pos-card-quantity>In cart: <span data-pos-card-count>{{ product.cart_quantity|quantity_display }}</span>{% if product.packaging_enabled %} {{ product.get_measure_unit_display }}{% endif %}</p>
-                  {% if not product.packaging_enabled %}
+                  <p class="mt-1 text-xs font-medium text-brand-700 {% if not product.in_cart %}hidden{% endif %}" data-pos-card-quantity>In cart: <span data-pos-card-count>{{ product.cart_quantity|quantity_display }}</span>{% if product.pos_piece_selection %} {{ product.get_measure_unit_display }}{% endif %}</p>
+                  {% if can_open_box and product.pos_box_rule %}
+                    {% if product.pos_remaining_meters > 0 %}
+                      <p class="mt-2 text-xs text-slate-600">Use the remaining {{ product.pos_remaining_meters|quantity_display }} m from <a href="?q={{ product.pos_box_rule.meter_product.sku|urlencode }}" class="font-semibold text-brand-700 underline">{{ product.pos_box_rule.meter_product.sku }}</a> before opening another box.</p>
+                    {% elif product.available_stock >= 1 %}
+                      <a href="{% url 'inventory:box_opening_confirm' product.pos_box_rule.pk %}?next={{ request.get_full_path|urlencode:'' }}" class="mt-2 inline-block text-xs font-semibold text-brand-700 hover:underline">Open one box</a>
+                    {% endif %}
+                  {% endif %}
+                  {% if not product.pos_piece_selection %}
                     <div class="mt-2 text-right" data-pos-price-blocked {% if product.pos_ready %}hidden{% endif %}><button class="jims-btn jims-btn-secondary jims-btn-compact" type="button" disabled>Pricing review</button></div>
                   {% endif %}
-                  <div class="mt-2 flex justify-end{% if not product.packaging_enabled and not product.pos_ready %} hidden{% endif %}" {% if not product.packaging_enabled %}data-pos-price-action{% endif %}>
-                  {% if product.packaging_enabled %}
+                  <div class="mt-2 flex justify-end{% if not product.pos_piece_selection and not product.pos_ready %} hidden{% endif %}" {% if not product.pos_piece_selection %}data-pos-price-action{% endif %}>
+                  {% if product.pos_piece_selection %}
                     <a class="jims-btn jims-btn-secondary jims-btn-compact" href="{% if cart.pk %}{% url 'inventory:cart_line_create' cart.pk %}?product={{ product.pk }}{% else %}{% url 'inventory:cart_workspace' workspace_token %}?line=1&amp;product={{ product.pk }}{% endif %}">{% if product.in_cart %}Add more{% else %}Select unit and pieces{% endif %}</a>
                   {% elif product.is_serialized %}
                     {% if product.available_stock > 0 %}<a class="jims-btn jims-btn-secondary jims-btn-compact" data-pos-serial-choice {% if product.pos_ready %}href="{% if cart.pk %}{% url 'inventory:cart_line_create' cart.pk %}?product={{ product.pk }}{% else %}{% url 'inventory:cart_workspace' workspace_token %}?line=1&amp;product={{ product.pk }}{% endif %}"{% endif %}>Select serial</a>{% else %}<button class="jims-btn jims-btn-secondary jims-btn-compact" disabled>Unavailable</button>{% endif %}

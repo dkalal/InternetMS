@@ -21,8 +21,17 @@ node_modules
 
 # Local business records and backup/rehearsal artifacts must never enter images.
 .backups/
+.aws/
+.worktrees/
+.agents/
+.codex/
+.amazonq/
+docs/
 media/
 staticfiles/
 *.dump
+*.zip
+*.patch
+.handover-*.json
 .env.*
 !.env.example

@@ -527,13 +527,14 @@ class Product(models.Model):
                 or previous['packaging_version'] != self.packaging_version
             ):
                 raise ValidationError('Packaging configuration must use the authorized packaging service.')
+            if unit_changed or self.item_type != self.ItemType.PHYSICAL or not self.track_stock or self.is_serialized or self.track_expiry:
+                from inventory.models import BoxOpeningRule
+
+                if BoxOpeningRule.includes_product(self):
+                    raise ValidationError('Linked box and meter SKUs must keep their inventory unit and quantity tracking.')
             if unit_changed and (self.has_unit_history() or self.packaging_definitions.exists()):
                 raise ValidationError({
-                    'sales_unit': (
-                        'Sales/stock unit cannot be changed after transaction history exists. '
-                        'Create a separate product for the new unit and reconcile stock through '
-                        'the approved inventory workflow.'
-                    ),
+                    'sales_unit': 'Sales/stock unit cannot be changed after transaction history exists.',
                 })
         if not self.pk and (self.packaging_enabled or self.packaging_version):
             raise ValidationError('Create products without packaging, then use the packaging service.')

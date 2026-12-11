@@ -99,8 +99,16 @@ POS_PRICE_LABELS = {
 
 def _cart_workspace(cart):
     """Build the same pricing/totals data for HTML and POS JSON responses."""
+    from .packaging_sales import cart_line_uses_packaging, cart_packaging_enabled
+
     lines = list(cart.lines.select_related('product__sales_unit', 'packaging').prefetch_related('serial_selections__stock_unit')) if cart.pk else []
-    quotes = CartService.quoted_line_prices(cart=cart, lines=lines) if cart.status == Cart.Status.DRAFT else {}
+    draft = cart.status == Cart.Status.DRAFT
+    packaging_enabled = cart_packaging_enabled()
+    for line in lines:
+        line.pos_unavailable = draft and not packaging_enabled and cart_line_uses_packaging(line)
+    quotes = CartService.quoted_line_prices(
+        cart=cart, lines=[line for line in lines if not line.pos_unavailable],
+    ) if draft else {}
     prices_need_review = False
     for line in lines:
         unit_price, mode = quotes.get(line.pk, (line.unit_price, ''))
@@ -124,6 +132,7 @@ def _cart_workspace(cart):
         'cart': cart, 'lines': lines, 'subtotal': subtotal,
         'taxable_subtotal': taxable_subtotal, 'tax': tax,
         'grand_total': grand_total, 'prices_need_review': prices_need_review,
+        'has_unavailable_items': any(line.pos_unavailable for line in lines),
     }
 
 
@@ -1130,18 +1139,55 @@ def purchase_confirm(request, pk):
 
 @login_required
 def stock_list(request):
+    from products.packaging import authorize as authorize_stock_configuration
+    from .box_opening import authorize_opening
+    from .models import BoxOpeningRule
+
     organization = _scope(request, PermissionCode.STOCK_VIEW)
+    support = getattr(request, 'support_access', None)
+    try:
+        authorize_opening(organization=organization, actor=request.user, support_session=support)
+    except PermissionDenied:
+        can_open_box = False
+    else:
+        can_open_box = True
+
     last_movement = StockMovement.objects.filter(
         tenant=organization, product_id=OuterRef('product_id')
     ).order_by('-created_at').values('created_at')[:1]
-    balances = InventoryBalance.objects.filter(tenant=organization).select_related(
-        'product', 'product__catalog_category'
-    ).annotate(last_movement_at=Subquery(last_movement))
+    boxes = BoxOpeningRule.objects.filter(
+        tenant=organization, organization=organization,
+        box_product__tenant=organization, box_product__organization=organization,
+        meter_product__tenant=organization, meter_product__organization=organization,
+    )
+    balances = InventoryBalance.objects.filter(
+        tenant=organization, organization=organization, product__tenant=organization, product__organization=organization,
+    ).select_related('product', 'product__catalog_category', 'product__sales_unit').annotate(
+        last_movement_at=Subquery(last_movement),
+        opening_rule_id=Subquery(boxes.filter(box_product_id=OuterRef('product_id')).values('pk')[:1]),
+    )
     query = request.GET.get('q', '').strip()
     state = request.GET.get('state', '')
+    can_configure_box = False
     if query:
         balances = balances.filter(Q(product__name__icontains=query) | Q(product__sku__icontains=query))
-    if state == 'low':
+    if state == 'box_opening':
+        try:
+            authorize_stock_configuration(organization=organization, actor=request.user, stock=True, support_session=support)
+        except PermissionDenied:
+            if not can_open_box:
+                raise
+            balances = balances.filter(opening_rule_id__isnull=False, product__is_active=True)
+        else:
+            can_configure_box = True
+            eligible = (
+                Q(quantity__gt=0, product__track_stock=True, product__item_type=Product.ItemType.PHYSICAL,
+                  product__is_serialized=False, product__track_expiry=False, product__packaging_enabled=False,
+                  product__sales_unit__tenant=organization, product__sales_unit__is_active=True)
+                & ~Q(product__sku='') & ~Exists(boxes.filter(meter_product_id=OuterRef('product_id')))
+            )
+            balances = balances.filter(Q(opening_rule_id__isnull=False) | eligible, product__is_active=True)
+    elif state == 'low':
         balances = balances.filter(quantity__gt=0, quantity__lte=F('product__reorder_threshold'))
     elif state == 'out':
         balances = balances.filter(quantity=0)
@@ -1156,6 +1202,7 @@ def stock_list(request):
         ).distinct()
     return render(request, 'inventory/stock_list.html', {
         'balances': balances.order_by('product__name'), 'query': query, 'state': state,
+        'can_open_box': can_open_box, 'can_configure_box': can_configure_box,
     })
 
 
@@ -1331,6 +1378,7 @@ def cart_create(request):
 @ensure_csrf_cookie
 def cart_workspace(request, token):
     from .cart_workspace import workspace_key, existing_cart, materialize
+    from .packaging_sales import cart_packaging_enabled
     organization = _scope(request, PermissionCode.CART_MANAGE)
     key = workspace_key(token=token, organization=organization, actor=request.user)
     if request.method not in {'GET', 'POST'}:
@@ -1342,7 +1390,8 @@ def cart_workspace(request, token):
         return redirect('inventory:cart_detail', pk=saved.pk)
     cart = Cart(tenant=organization, organization=organization, created_by=request.user)
     line_mode = request.GET.get('line') == '1' or request.POST.get('workspace_action') == 'line'
-    review_unit = line_mode and request.method == 'POST' and request.POST.get('review_selling_unit') == '1'
+    packaging_enabled = line_mode and cart_packaging_enabled()
+    review_unit = packaging_enabled and request.method == 'POST' and request.POST.get('review_selling_unit') == '1'
     form_class = CartLineForm if line_mode else CartForm
     kwargs = {'organization': organization, 'membership': request.membership}
     if line_mode:
@@ -1351,7 +1400,7 @@ def cart_workspace(request, token):
     else:
         kwargs['instance'] = cart
     form = form_class(request.POST if request.method == 'POST' and not review_unit else None, **kwargs)
-    preview_pieces = line_mode and request.method == 'POST' and request.POST.get('suggest_pieces') == '1'
+    preview_pieces = packaging_enabled and request.method == 'POST' and request.POST.get('suggest_pieces') == '1'
     if preview_pieces and not review_unit:
         form.suggest_physical_pieces()
     elif request.method == 'POST' and not review_unit:
@@ -1429,12 +1478,18 @@ def cart_detail(request, pk, *, checkout_forms=None):
 
 
 def _pos_catalog(request, cart, lines):
+    from .packaging_sales import cart_packaging_enabled
+
+    packaging_enabled = cart_packaging_enabled()
     query = request.GET.get('q', '').strip()
     category_id = request.GET.get('category', '').strip()
     cost_movement = StockMovement.objects.filter(tenant_id=cart.tenant_id, product_id=OuterRef('pk'))
     catalog = Product.objects.filter(tenant_id=cart.tenant_id, is_active=True).select_related(
-        'catalog_category', 'inventory_balance', 'sales_unit',
+        'catalog_category', 'inventory_balance', 'sales_unit', 'box_opening_target',
+        'box_opening_source__meter_product__inventory_balance',
     ).annotate(has_cost_movement=Exists(cost_movement)).order_by('name')
+    if not packaging_enabled:
+        catalog = catalog.filter(packaging_enabled=False)
     if query:
         catalog = catalog.filter(Q(name__icontains=query) | Q(sku__icontains=query) | Q(brand__icontains=query) | Q(model_number__icontains=query))
     if category_id.isdigit():
@@ -1444,6 +1499,16 @@ def _pos_catalog(request, cart, lines):
     for line in lines:
         quantities[line.product_id] = quantities.get(line.product_id, Decimal('0')) + (line.base_quantity or line.quantity)
     for product in catalog:
+        product.pos_piece_selection = packaging_enabled and product.packaging_enabled
+        rule = getattr(product, 'box_opening_source', None)
+        if rule and rule.tenant_id == rule.organization_id == cart.tenant_id:
+            meter = rule.meter_product
+            meter_balance = getattr(meter, 'inventory_balance', None)
+            if meter.tenant_id == meter.organization_id == cart.tenant_id and (
+                meter_balance is None or meter_balance.tenant_id == meter_balance.organization_id == cart.tenant_id
+            ):
+                product.pos_box_rule = rule
+                product.pos_remaining_meters = meter.available_stock
         product.cart_quantity = quantities.get(product.pk, Decimal('0'))
         product.in_cart = product.pk in quantities
         product.pos_price, product.pos_pricing_mode = CartService.line_pricing(
@@ -1475,6 +1540,9 @@ def _render_cart_builder(request, organization, cart, cart_form, payment_form, w
             request.user, organization, PermissionCode.CART_DISCOUNT_APPLY, membership=request.membership,
         ),
         'catalog': catalog, 'query': request.GET.get('q', '').strip(), 'category_id': request.GET.get('category', '').strip(),
+        'can_open_box': has_tenant_permission(
+            request.user, organization, PermissionCode.INVENTORY_OPEN_BOX, membership=getattr(request, 'membership', None),
+        ),
         'categories': ProductCategory.objects.filter(tenant=organization, is_active=True).order_by('name'),
         'can_register_payment': has_tenant_permission(request.user, organization, PermissionCode.PAYMENT_REGISTER, membership=request.membership),
     })
@@ -1483,12 +1551,15 @@ def _render_cart_builder(request, organization, cart, cart_form, payment_form, w
 @login_required
 @cart_access
 def cart_line_form(request, cart_pk, line_pk=None):
+    from .packaging_sales import cart_packaging_enabled
+
     organization = _scope(request, PermissionCode.CART_MANAGE)
     cart = get_object_or_404(Cart.objects.filter(tenant=organization, status=Cart.Status.DRAFT), pk=cart_pk)
     line = get_object_or_404(CartLine, pk=line_pk, cart=cart) if line_pk else None
     saved_quantity = line.quantity if line else None
     saved_unit = (line.selected_unit_snapshot or line.product.get_measure_unit_display()) if line else ''
-    review_unit = request.method == 'POST' and request.POST.get('review_selling_unit') == '1'
+    packaging_enabled = cart_packaging_enabled()
+    review_unit = packaging_enabled and request.method == 'POST' and request.POST.get('review_selling_unit') == '1'
     initial = {'product': request.GET['product']} if request.GET.get('product') else None
     if review_unit:
         initial = _selling_unit_initial(request.POST)
@@ -1498,9 +1569,9 @@ def cart_line_form(request, cart_pk, line_pk=None):
     )
     selected_product = form.selected_product
     existing_lines = cart.lines.filter(tenant=organization, product=selected_product) if (
-        not line and selected_product and selected_product.packaging_enabled
+        not line and form.show_piece_selection
     ) else ()
-    if not review_unit and request.method == 'POST' and request.POST.get('suggest_pieces') == '1':
+    if packaging_enabled and not review_unit and request.method == 'POST' and request.POST.get('suggest_pieces') == '1':
         form.suggest_physical_pieces()
     elif not review_unit and request.method == 'POST' and form.is_valid():
         try:
@@ -1567,31 +1638,43 @@ def cart_line_discount(request, cart_pk, line_pk):
 @login_required
 @cart_access
 def cart_line_adjust(request, cart_pk):
-    """Fast POS quantity controls for standard, non-serialized catalog items."""
+    """Adjust or enter the quantity of a non-serialized cart item."""
+    from .packaging_sales import cart_packaging_enabled
+
     organization = _scope(request, PermissionCode.CART_MANAGE)
     if request.method != 'POST':
         raise Http404
     product_id = request.POST.get('product', '')
     direction = request.POST.get('direction', 'add')
-    if direction not in {'add', 'increase', 'decrease'} or not product_id.isdigit():
+    line_id = request.POST.get('line_id', '')
+    if direction not in {'add', 'increase', 'decrease', 'set'} or not product_id.isdigit():
+        raise Http404
+    if direction == 'set' and (not line_id.isascii() or not line_id.isdecimal() or len(line_id) > 18):
         raise Http404
 
     cart = get_object_or_404(Cart.objects.filter(tenant=organization, status=Cart.Status.DRAFT), pk=cart_pk)
     product = get_object_or_404(Product.objects.filter(tenant=organization, is_active=True), pk=product_id)
-    if product.is_serialized or (product.packaging_enabled and not request.POST.get('line_id')):
+    if product.is_serialized or (cart_packaging_enabled() and product.packaging_enabled and not line_id):
         target = reverse('inventory:cart_line_create', args=[cart.pk]) + f'?product={product.pk}'
+        if direction == 'set':
+            line = get_object_or_404(cart.lines.filter(tenant=organization, product=product), pk=line_id)
+            target = reverse('inventory:cart_line_edit', args=[cart.pk, line.pk])
         if _is_pos_request(request):
             return JsonResponse({'ok': False, 'message': 'Select serial numbers before adding this product.',
                                  'redirect_url': target}, status=422)
         return redirect(target)
     try:
-        cart = CartService.adjust_line(organization=organization, cart_id=cart.pk, product_id=product.pk,
-                                       direction=direction, actor=request.user, membership=request.membership,
-                                       **({'line_id': request.POST.get('line_id')} if product.packaging_enabled else {}))
-    except (InventoryError, ValidationError) as exc:
+        cart = CartService.adjust_line(
+            organization=organization, cart_id=cart.pk, product_id=product.pk, direction=direction,
+            actor=request.user, membership=request.membership,
+            line_id=line_id if direction == 'set' or product.packaging_enabled else None,
+            quantity=request.POST.get('quantity'),
+        )
+    except (InventoryError, BillingServiceError, ValidationError) as exc:
+        message = ' '.join(exc.messages) if isinstance(exc, ValidationError) else str(exc)
         if _is_pos_request(request):
-            return _pos_response(request, cart, message=str(exc), level='warning', status=422)
-        messages.error(request, str(exc))
+            return _pos_response(request, cart, message=message, level='warning', status=422)
+        messages.error(request, message)
         return redirect('inventory:cart_detail', pk=cart.pk)
     if _is_pos_request(request):
         return _pos_response(request, cart)

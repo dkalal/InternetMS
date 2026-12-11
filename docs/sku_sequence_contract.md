@@ -59,9 +59,8 @@ existing form/aggregate owners, in the enclosing transaction.
 
 The counter's unique tenant key and Django `get_or_create` savepoint handling
 resolve concurrent first creation; `select_for_update` locks the persisted row.
-All supported creators take the tenant parent lock before the counter, and unit
-successor creation takes it before locking the source product. This matches
-purchase/batch lock ordering and prevents a counter/deferred-tenant-FK deadlock.
+All supported creators take the tenant parent lock before the counter. This
+matches purchase/batch lock ordering and prevents a counter/deferred-tenant-FK deadlock.
 The grid holds that parent lock across replay checking and validation, so a
 concurrent manual-code retry cannot become a false duplicate validation error.
 One tenant-filtered scan initializes a newly provisioned counter above the
@@ -88,7 +87,6 @@ numbers survive product deletion through the retained counter.
 | Catalog workbook | Preview accepts blank SKU; detects duplicate supplied codes and reserved namespace; commit uses shared service, zero stock and source-row errors |
 | REST product create | Blank/omitted SKU allocates; response contains persisted code; canonical `products.create` permission required |
 | REST update | Blank/omitted preserves; Django validation becomes field-level REST errors; SKU old/new audit recorded |
-| Unit successor / sample unit command | Existing owning transition service -> shared allocator; blank successor SKU now supported; stock/history are not transferred |
 | Django admin | Shared creation; manual-code form validation; tenant permission checks and old/new update audit |
 
 Search, selection, purchase matching, exports and reports already consume the
@@ -128,8 +126,6 @@ Deleted results return 404 rather than allocating again. Existing purchase-impor
 UUID/fingerprint receipts and confirmed-receipt replay remain in use. Catalog
 import commits lock their job, enforce creator ownership/current import and
 product-create permission, and return the already committed job on retry.
-Unit-successor receipts are checked under the source lock and now fingerprint
-content; old pre-fingerprint historical receipts remain compatible.
 
 ## Existing blanks and compatibility boundary
 

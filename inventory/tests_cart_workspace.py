@@ -66,6 +66,26 @@ class WorkspaceTests(fixtures.CartFixture, TestCase):
         self.assertEqual(cart.created_by, self.admin)
         self.assertFalse(StockMovement.objects.exists())
 
+    def test_set_quantity_replaces_quantity_and_refreshes_cart_total(self):
+        self.add(self.open_workspace())
+        cart = Cart.objects.get()
+        line = cart.lines.get()
+        url = reverse('inventory:cart_line_adjust', args=[cart.pk])
+        payload = {'product': self.product.pk, 'line_id': line.pk, 'direction': 'set'}
+        headers = {'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest', 'HTTP_ACCEPT': 'application/json'}
+        for quantity, total in (('8', '160.00'), ('3', '60.00'), ('3', '60.00')):
+            response = self.client.post(url, {**payload, 'quantity': quantity}, **headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['grand_total'], total)
+            line.refresh_from_db()
+            self.assertEqual(line.quantity, Decimal(quantity))
+        for quantity in ('', '0', '-2', 'NaN', '1.001'):
+            response = self.client.post(url, {**payload, 'quantity': quantity}, **headers)
+            self.assertEqual(response.status_code, 422)
+        line.refresh_from_db()
+        self.assertEqual(line.quantity, Decimal('3'))
+        self.assertFalse(StockMovement.objects.exists())
+
     def test_distinct_workspaces_do_not_merge_customers_or_items(self):
         a, b = self.open_workspace(), self.open_workspace()
         self.add(a)

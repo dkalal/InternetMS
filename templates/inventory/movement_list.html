@@ -36,6 +36,8 @@
                 <td>
                   {% if movement.purchase_line_id %}<a class="font-semibold text-brand-700" href="{% url 'inventory:purchase_detail' movement.purchase_line.purchase.pk %}">{{ movement.purchase_line.purchase.reference_number }}</a>
                   {% elif movement.billing_line_id %}<a class="font-semibold text-brand-700" href="{% url 'billing:document_detail' 'invoice' movement.billing_line.document.pk %}">{{ movement.billing_line.document.number }}</a>
+                  {% elif movement.box_opening_id %}<span>Box opening #{{ movement.box_opening_id }}</span>
+                  {% elif movement.adjustment_id and movement.batch_reference %}<span>{{ movement.batch_reference }}</span>
                   {% elif movement.adjustment_id %}<span>Adjustment #{{ movement.adjustment_id }}</span>
                   {% else %}<span class="text-slate-500">Opening balance</span>{% endif %}
                 </td>

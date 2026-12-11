@@ -25,6 +25,8 @@ from .models import (
     Purchase,
     PurchaseLine,
     StockAdjustment,
+    BoxOpening,
+    BoxOpeningRule,
     StockMovement,
     StockUnit,
 )
@@ -181,11 +183,18 @@ class InventoryService:
         commercial = any(p.packaging_enabled for p in locked_products.values())
         if commercial and not purchase.lines.filter(unit_factor__isnull=False).exists():
             raise InventoryError('Activated products require reviewed commercial purchase snapshots.')
+        box_rules = BoxOpeningRule.objects.unscoped().filter(tenant=organization)
+        box_ids = set(box_rules.filter(box_product_id__in=product_ids).values_list('box_product_id', flat=True))
+        meter_ids = set(box_rules.filter(meter_product_id__in=product_ids).values_list('meter_product_id', flat=True))
         container_count = 0
         normalized_serials: dict[int, list[str]] = {}
         seen_serials: set[str] = set()
         for line in lines:
             product = locked_products[line.product_id]
+            if product.pk in meter_ids:
+                raise InventoryError('Receive sealed boxes under the box SKU. Meter stock comes from opening a box.')
+            if product.pk in box_ids and (not line.quantity.is_finite() or line.quantity != line.quantity.to_integral_value()):
+                raise InventoryError('Receive this box SKU in whole boxes.')
             if product.packaging_enabled:
                 from .packaging_receipts import validate_receipt_line
                 try:
@@ -319,12 +328,19 @@ class InventoryService:
         notes: str = '',
         serial_numbers: list[str] | None = None,
     ):
-        quantity_delta = money(quantity_delta)
-        if quantity_delta == 0:
-            raise InventoryError('Adjustment quantity cannot be zero.')
         if reason not in StockAdjustment.Reason.values:
             raise InventoryError('A valid adjustment reason is required.')
         product, balance = cls._locked_product_and_balance(organization=organization, product_id=product_id)
+        raw_quantity = Decimal(str(quantity_delta or 0))
+        if BoxOpeningRule.includes_product(product) and (
+            not raw_quantity.is_finite() or raw_quantity != raw_quantity.to_integral_value()
+        ):
+            raise InventoryError('Stock adjustments for linked box and meter SKUs must use whole quantities.')
+        quantity_delta = money(raw_quantity)
+        if quantity_delta == 0:
+            raise InventoryError('Adjustment quantity cannot be zero.')
+        if quantity_delta > 0 and BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
+            raise InventoryError('Use box opening to increase stock for this meter SKU.')
         if product.item_type == Product.ItemType.SERVICE or not product.track_stock:
             raise InventoryError('Service/non-stock items cannot be adjusted.')
         new_quantity = stock_quantity(balance.quantity + quantity_delta)
@@ -501,6 +517,7 @@ class InventoryService:
                     packaging_receipt=product.packaging_enabled)
                 quantity = stock_quantity(line.base_quantity if line.unit_factor is not None else line.quantity)
                 pairs = []
+                stock_cost_floor = balance.average_cost
                 if line.unit_factor is not None:
                     try:
                         pairs = validate_selection(organization=organization, line=line,
@@ -509,6 +526,8 @@ class InventoryService:
                         raise InventoryError(str(exc)) from exc
                 if quantity <= 0 or balance.quantity < quantity:
                     raise InventoryError(f'Insufficient stock for {product.name}. Available: {balance.quantity}.')
+                if quantity != quantity.to_integral_value() and BoxOpeningRule.includes_product(product):
+                    raise InventoryError('Sell linked box and meter SKUs in whole quantities.')
                 if product.is_serialized:
                     if quantity != quantity.to_integral_value():
                         raise InventoryError(f'{product.name} must be sold in whole serialized units.')
@@ -537,14 +556,34 @@ class InventoryService:
                     movement_unit_cost = money(cost_total / quantity)
                 else:
                     movement_unit_cost = balance.average_cost
-                    cost_total = (money(balance.quantity * movement_unit_cost)
-                                  - money((balance.quantity - quantity) * movement_unit_cost)
-                                  if line.unit_factor is not None else money(quantity * movement_unit_cost))
+                    if line.unit_factor is not None:
+                        cost_total = money(balance.quantity * movement_unit_cost) - money(
+                            (balance.quantity - quantity) * movement_unit_cost,
+                        )
+                    else:
+                        opening = BoxOpening.objects.unscoped().filter(
+                            tenant=organization, organization=organization,
+                            rule__tenant=organization, rule__meter_product=product,
+                        ).order_by('-pk').first()
+                        if opening:
+                            # Allocate the original box cost across cuts, including the final rounding residual.
+                            exact_meter_cost = opening.transferred_cost / opening.meters
+                            stock_cost_floor = max(stock_cost_floor, exact_meter_cost)
+                            cost_total = money(balance.quantity * exact_meter_cost) - money(
+                                (balance.quantity - quantity) * exact_meter_cost,
+                            )
+                        elif BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
+                            # A converted meter SKU may start with a counted remainder.
+                            cost_total = money(balance.quantity * movement_unit_cost) - money(
+                                (balance.quantity - quantity) * movement_unit_cost,
+                            )
+                        else:
+                            cost_total = money(quantity * movement_unit_cost)
 
                 # Compare the actual locked acquisition cost, including selected
                 # serial costs. A stale pre-lock average cannot authorize a loss.
                 # Raising here rolls back receipt/payment, serials and stock.
-                if net_revenue / quantity <= balance.average_cost or net_revenue < cost_total:
+                if net_revenue / quantity <= stock_cost_floor or net_revenue < cost_total:
                     raise InventoryError(
                         f'The net selling amount for {product.name} does not meet the current stock cost requirements. '
                         'Ask an authorized manager to review pricing before payment.'
@@ -665,12 +704,18 @@ class CartService:
 
     @classmethod
     @transaction.atomic
-    def adjust_line(cls, *, organization, cart_id, product_id, direction, actor, membership=None, line_id=None):
+    def adjust_line(cls, *, organization, cart_id, product_id, direction, actor, membership=None, line_id=None,
+                    quantity=None):
         from .cart_lifecycle import visible_carts
+        from .packaging_sales import CART_ITEM_UNAVAILABLE, cart_line_uses_packaging, cart_packaging_enabled
         from django.http import QueryDict
         from products.pricing import BelowCostError, validate_net_unit_price
-        if direction not in {'add', 'increase', 'decrease'}:
+        if direction not in {'add', 'increase', 'decrease', 'set'}:
             raise InventoryError('Unsupported quantity action.')
+        if direction == 'set':
+            if line_id is None:
+                raise InventoryError('Choose an existing cart item.')
+            quantity = CartLine._meta.get_field('quantity').formfield(min_value=Decimal('0.01')).clean(quantity)
         cart = visible_carts(organization=organization, actor=actor, membership=membership).select_for_update().filter(
             pk=cart_id, status=Cart.Status.DRAFT,
         ).first()
@@ -679,13 +724,17 @@ class CartService:
         product = Product.objects.select_for_update().filter(tenant=organization, pk=product_id, is_active=True).first()
         if product is None or product.is_serialized:
             raise InventoryError('Choose an available non-serialized product.')
+        packaging_enabled = cart_packaging_enabled()
         if product.packaging_enabled:
+            if not packaging_enabled:
+                raise InventoryError(CART_ITEM_UNAVAILABLE)
             from .packaging_sales import validate_sale_line, suggest
             line = cart.lines.select_for_update().filter(tenant=organization, product=product, pk=line_id).first() if line_id else None
             if line is None:
                 raise InventoryError('Choose a selling unit and review physical pieces before adding this product.')
             validate_sale_line(organization=organization, line=line)
-            quantity = line.quantity + (1 if direction in {'add', 'increase'} else -1)
+            if direction != 'set':
+                quantity = line.quantity + (1 if direction in {'add', 'increase'} else -1)
             if quantity <= 0:
                 return cls.remove_line(organization=organization, cart_id=cart.pk, line_id=line.pk, actor=actor, membership=membership)
             line.quantity = quantity
@@ -701,7 +750,18 @@ class CartService:
                 data[f'container_{pk}'] = format(amount.normalize(), 'f')
             cls.save_line(organization=organization, cart_id=cart.pk, line_id=line.pk, data=data, actor=actor, membership=membership)
             return cart
+        if direction == 'set':
+            line = cart.lines.select_for_update().filter(tenant=organization, product=product, pk=line_id).first()
+            if line is None:
+                raise InventoryError('This item is unavailable in the draft sale.')
+            data = QueryDict('', mutable=True)
+            data.update(product=str(product.pk), quantity=str(quantity), discount_amount=str(line.discount_amount))
+            cls.save_line(organization=organization, cart_id=cart.pk, line_id=line.pk, data=data,
+                          actor=actor, membership=membership)
+            return cart
         line = cart.lines.select_for_update().filter(tenant=organization, product=product).first()
+        if line and not packaging_enabled and cart_line_uses_packaging(line):
+            raise InventoryError(CART_ITEM_UNAVAILABLE)
         if direction == 'decrease':
             if line is None:
                 return cart
@@ -734,6 +794,7 @@ class CartService:
         """Add quantities/serials to one product line; edits replace its values."""
         from .cart_lifecycle import visible_carts
         from .forms import CartLineForm
+        from .packaging_sales import CART_ITEM_UNAVAILABLE, cart_packaging_enabled
         from users.permissions import PermissionCode, has_tenant_permission
 
         if not has_tenant_permission(actor, organization, PermissionCode.CART_MANAGE, membership=membership):
@@ -753,6 +814,13 @@ class CartService:
             raise ValidationError(dict(incoming.errors))
         data = incoming.data
         product = incoming.cleaned_data['product']
+        if not cart_packaging_enabled():
+            # Packaging activation locks this same row before checking for drafts.
+            locked_product = Product.objects.select_for_update(no_key=True).filter(
+                tenant=organization, pk=product.pk, is_active=True,
+            ).first()
+            if locked_product is None or locked_product.packaging_enabled:
+                raise InventoryError(CART_ITEM_UNAVAILABLE)
         if not line_id:
             line = cart.lines.filter(tenant=organization, product=product, packaging_id=incoming.instance.packaging_id).first()
             old = cls._line_snapshot(line)
@@ -987,7 +1055,11 @@ class CartService:
     @classmethod
     def refresh_cart_prices(cls, *, cart: Cart, require_reviewed_pack_prices=False):
         """Keep the draft preview aligned with the price that checkout will issue."""
+        from .packaging_sales import CART_REMOVE_UNAVAILABLE_ITEMS, cart_line_uses_packaging, cart_packaging_enabled
+
         lines = list(cart.lines.select_related('product', 'packaging'))
+        if not cart_packaging_enabled() and any(cart_line_uses_packaging(line) for line in lines):
+            raise InventoryError(CART_REMOVE_UNAVAILABLE_ITEMS)
         prices = cls.quoted_line_prices(cart=cart, lines=lines)
         for line in lines:
             if line.unit_factor is not None:
@@ -1090,6 +1162,7 @@ class CartService:
     @transaction.atomic
     def convert(cls, *, organization, cart_id: int, target: str, actor, membership=None):
         from billing.services import BillingService, LineItemInput
+        from .packaging_sales import CART_REMOVE_UNAVAILABLE_ITEMS, cart_line_uses_packaging, cart_packaging_enabled
 
         cart = Cart.objects.unscoped().select_for_update().filter(pk=cart_id, tenant=organization).first()
         if cart is None:
@@ -1112,10 +1185,12 @@ class CartService:
             raise InventoryError('Cart can only become a quotation or invoice.')
         if cart.customer_id and cart.shipping_address.strip():
             raise InventoryError('A walk-in shipping address cannot be used with a registered customer.')
-        cls.validate_restored(cart=cart)
         lines = list(cart.lines.select_related('product', 'packaging').prefetch_related('serial_selections__stock_unit').order_by('id'))
         if not lines:
             raise InventoryError('Add at least one cart item before conversion.')
+        if not cart_packaging_enabled() and any(cart_line_uses_packaging(line) for line in lines):
+            raise InventoryError(CART_REMOVE_UNAVAILABLE_ITEMS)
+        cls.validate_restored(cart=cart)
         customer = cart.customer or cls._walk_in_customer(organization=organization, label=cart.walk_in_name)
         prices = cls.quoted_line_prices(cart=cart, lines=lines)
         inputs = []
@@ -1202,6 +1277,7 @@ class CartService:
         """Complete a full cart payment once, including reference-free retries."""
         from billing.services import BillingService
         from users.permissions import PermissionCode, has_tenant_permission, can_view_sales_document
+        from .packaging_sales import cart_line_uses_packaging, cart_packaging_enabled
 
         for permission in (PermissionCode.CART_MANAGE, PermissionCode.PAYMENT_REGISTER):
             if not has_tenant_permission(actor, organization, permission, membership=membership):
@@ -1224,6 +1300,10 @@ class CartService:
                 if cart.invoice.status != BillingDocument.Status.PAID:
                     raise InventoryError('This invoice needs review in billing before payment.')
                 return receipt
+            if not cart_packaging_enabled() and any(
+                cart_line_uses_packaging(line) for line in cart.lines.select_related('product')
+            ):
+                raise InventoryError('Open the existing invoice in Billing to review payment.')
         if payment_method not in {'cash', 'bank', 'mobile_money', 'card', 'other'}:
             raise InventoryError('Select a valid payment method.')
         if len(payment_reference) > 80:

@@ -3,7 +3,7 @@ from datetime import date
 from decimal import Decimal
 from unittest.mock import patch
 from django.core.exceptions import ValidationError
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from billing.models import BillingDocument
 from billing.services import BillingService, BillingServiceError, LineItemInput
@@ -13,6 +13,7 @@ from .tests_packaging_receipts import ReceiptFixture
 from .packaging_sales import sale_snapshot, suggest, replace_selections
 
 
+@override_settings(CART_COMMERCIAL_PACKAGING_ENABLED=True)
 @patch('products.packaging.workflows_ready', return_value=True)
 class PackagingSaleTests(ReceiptFixture, TestCase):
     def setUp(self):

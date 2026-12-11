@@ -91,6 +91,13 @@
       var activeIndex = -1;
       var visibleOptions = [];
       var positionFrame = null;
+      var searchUrl = select.dataset.searchUrl;
+      var remoteOptions = [];
+      var remotePage = 0;
+      var remoteMore = false;
+      var remoteQuery = "";
+      var searchTimer;
+      var searchController;
 
       function positionMenu() {
         positionFrame = null;
@@ -126,6 +133,8 @@
       }
 
       function closeMenu() {
+        window.clearTimeout(searchTimer);
+        if (searchController) searchController.abort();
         menu.hidden = true;
         input.setAttribute("aria-expanded", "false");
         activeIndex = -1;
@@ -145,6 +154,9 @@
       }
 
       function choose(option) {
+        if (searchUrl && !Array.from(select.options).some(function (item) { return item.value === option.value; })) {
+          select.add(option);
+        }
         select.value = option.value;
         input.value = selectedInputValue(option);
         select.dispatchEvent(new Event("change", { bubbles: true }));
@@ -153,14 +165,16 @@
       }
 
       function renderOptions(query) {
-        var options = Array.prototype.slice.call(select.options);
+        var options = searchUrl ? remoteOptions : Array.prototype.slice.call(select.options);
         var normalized = (query || "").trim().toLocaleLowerCase();
         var matches = options.filter(function (option) {
-          return !option.disabled && !option.hidden && (!normalized || optionLabel(option).toLocaleLowerCase().indexOf(normalized) !== -1);
+          if (option.hidden) return false;
+          if (searchUrl) return true;
+          return !option.disabled && (!normalized || optionLabel(option).toLocaleLowerCase().indexOf(normalized) !== -1);
         });
         menu.replaceChildren();
         visibleOptions = [];
-        matches.slice(0, 50).forEach(function (option, index) {
+        (searchUrl ? matches : matches.slice(0, 50)).forEach(function (option, index) {
           var optionNode = document.createElement("div");
           optionNode.className = "jims-combobox-option";
           optionNode.id = menu.id + "-" + index;
@@ -168,22 +182,39 @@
           optionNode.setAttribute("aria-selected", String(option.value === select.value));
           optionNode.textContent = optionLabel(option);
           optionNode.addEventListener("mousedown", function (event) { event.preventDefault(); });
-          optionNode.addEventListener("click", function () { choose(option); });
+          if (option.disabled) {
+            optionNode.setAttribute("aria-disabled", "true");
+            optionNode.classList.add("cursor-not-allowed", "text-slate-600");
+          } else {
+            optionNode.addEventListener("click", function () { choose(option); });
+          }
           menu.appendChild(optionNode);
           visibleOptions.push(optionNode);
         });
-        if (!matches.length) {
+        if (searchUrl && remoteMore) {
+          var more = document.createElement("div");
+          more.className = "jims-combobox-option font-semibold";
+          more.id = menu.id + "-more";
+          more.setAttribute("role", "option");
+          more.textContent = "Show more products";
+          more.addEventListener("mousedown", function (event) { event.preventDefault(); });
+          more.addEventListener("click", function () { searchOptions(remoteQuery, remotePage + 1); });
+          menu.appendChild(more);
+          visibleOptions.push(more);
+        } else if (!matches.length) {
           var empty = document.createElement("div");
           empty.className = "jims-combobox-empty";
           empty.textContent = "No matching options";
           menu.appendChild(empty);
-        } else if (matches.length > 50) {
+        } else if (!searchUrl && matches.length > 50) {
           var hint = document.createElement("div");
           hint.className = "jims-combobox-hint";
           hint.textContent = "Keep typing to narrow " + matches.length + " results";
           menu.appendChild(hint);
         }
-        status.textContent = !matches.length
+        status.textContent = searchUrl && matches.length
+          ? matches.length + " matching products shown"
+          : !matches.length
           ? "No matching " + fieldLabel.toLocaleLowerCase() + " options"
           : matches.length + " " + fieldLabel.toLocaleLowerCase() + " option" + (matches.length === 1 ? "" : "s") + " available";
         menu.hidden = false;
@@ -194,6 +225,59 @@
           return matches[index] && matches[index].value === select.value;
         });
         if (visibleOptions.length) setActive(selectedIndex >= 0 ? selectedIndex : 0);
+      }
+
+      function searchOptions(query, page) {
+        window.clearTimeout(searchTimer);
+        if (searchController) searchController.abort();
+        var controller = new AbortController();
+        searchController = controller;
+        var url = new URL(searchUrl, window.location.href);
+        url.searchParams.set("q", query.trim());
+        url.searchParams.set("page", page);
+        status.textContent = "Loading products…";
+        if (page === 1) {
+          visibleOptions = [];
+          menu.replaceChildren();
+          input.removeAttribute("aria-activedescendant");
+        }
+        fetch(url, { signal: controller.signal })
+          .then(function (response) {
+            if (!response.ok) throw new Error("Product search failed");
+            return response.json();
+          })
+          .then(function (payload) {
+            if (controller.signal.aborted || document.activeElement !== input) return;
+            var firstNew = page === 1 ? 0 : remoteOptions.length;
+            var results = payload.results.map(function (row) {
+              var option = new Option(row.text, row.value);
+              option.disabled = row.disabled;
+              return option;
+            });
+            remoteOptions = page === 1 ? results : remoteOptions.concat(results);
+            remotePage = page;
+            remoteQuery = query;
+            remoteMore = payload.more;
+            renderOptions("");
+            if (firstNew && results.length) setActive(firstNew);
+          })
+          .catch(function () {
+            if (controller.signal.aborted || document.activeElement !== input) return;
+            status.textContent = "Products could not be loaded. Try again.";
+            if (page !== 1) return;
+            var message = document.createElement("div");
+            message.className = "jims-combobox-empty";
+            message.textContent = status.textContent;
+            menu.replaceChildren(message);
+            menu.hidden = false;
+            input.setAttribute("aria-expanded", "true");
+            positionMenu();
+          });
+      }
+
+      function openOptions(query) {
+        if (searchUrl) searchOptions(select.value ? "" : query, 1);
+        else renderOptions(query);
       }
 
       select.parentNode.insertBefore(wrapper, select);
@@ -208,29 +292,34 @@
       input.addEventListener("focus", function () {
         var current = select.options[select.selectedIndex];
         input.value = selectedInputValue(current);
-        renderOptions("");
+        openOptions("");
       });
       input.addEventListener("input", function () {
+        var query = input.value;
         if (select.value) {
           select.value = "";
           select.dispatchEvent(new Event("change", { bubbles: true }));
         }
-        renderOptions(input.value);
+        input.value = query;
+        if (searchUrl) {
+          closeMenu();
+          searchTimer = window.setTimeout(function () { searchOptions(query, 1); }, 200);
+        } else renderOptions(query);
       });
       input.addEventListener("keydown", function (event) {
         if (event.key === "ArrowDown") {
           event.preventDefault();
-          if (menu.hidden) renderOptions(input.value);
+          if (menu.hidden) openOptions(input.value);
           else setActive(activeIndex + 1);
         } else if (event.key === "ArrowUp") {
           event.preventDefault();
-          if (menu.hidden) renderOptions(input.value);
+          if (menu.hidden) openOptions(input.value);
           else setActive(activeIndex < 0 ? visibleOptions.length - 1 : activeIndex - 1);
         } else if (event.key === "Enter" && !menu.hidden && visibleOptions[activeIndex]) {
           event.preventDefault();
           visibleOptions[activeIndex].click();
         } else if (event.key === "Escape") {
-          if (!menu.hidden) {
+          if (!menu.hidden || searchUrl) {
             event.preventDefault();
             closeMenu();
             var current = select.options[select.selectedIndex];
@@ -276,7 +365,7 @@
       new MutationObserver(function () {
         var current = select.options[select.selectedIndex];
         if (document.activeElement !== input) input.value = selectedInputValue(current);
-        if (!menu.hidden) renderOptions(input.value);
+        if (!searchUrl && !menu.hidden) renderOptions(input.value);
       }).observe(select, { childList: true, subtree: true, attributes: true, attributeFilter: ["disabled", "hidden", "label"] });
     }
 

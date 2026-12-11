@@ -1,0 +1,5 @@
+{% if balance.opening_rule_id and can_open_box %}
+  <a class="jims-btn jims-btn-secondary jims-btn-compact whitespace-nowrap" href="{% url 'inventory:box_opening_confirm' balance.opening_rule_id %}?next={{ next|urlencode:'' }}">Open one box<span class="sr-only"> of {{ balance.product.name }}</span></a>
+{% elif can_configure_box and not balance.opening_rule_id %}
+  <a class="jims-btn jims-btn-secondary jims-btn-compact whitespace-nowrap" href="{% url 'inventory:box_opening_configure' balance.product.pk %}">Link a meter SKU<span class="sr-only"> to {{ balance.product.name }}</span></a>
+{% endif %}

@@ -21,7 +21,7 @@ The existing unit audit is an explicitly unscoped maintenance audit; keep its ou
 
 ## Explicit existing-stock activation
 
-1. Verify that the product's immutable sales/stock unit is the actual base inventory unit. An old quantity of 10 is not 10 packages. If the base identity is wrong after history, use the existing successor-product workflow; never edit old history or reinterpret quantities.
+1. Verify that the product's sales/stock unit matches the physical base inventory unit. If a product with history has an incorrect base unit, stop activation and review the discrepancy through the approved inventory reconciliation process. Interpret existing quantities in the unit recorded for that history.
 2. Configure a tenant/product commercial unit and a whole positive factor. Enter each independent package selling price. Package prices are never derived from base prices and must satisfy the strict base-cost floor.
 3. Resolve draft purchases, carts, active quotations and unpaid invoices. Product configuration alone leaves packaging disabled.
 4. If positive legacy base quantity has no aggregate balance, use the explicit authorized 'Prepare existing base balance' action with a reason and expected quantity/cost. It initializes the existing base quantity/opening ledger once, preserving quantity and acquisition value. It does not receive packages.

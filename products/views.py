@@ -10,8 +10,7 @@ from django.contrib import messages
 from django.db.models import F, Q
 from custom_fields.mixins import CustomFieldPageContextMixin
 from .models import Product, ProductCategory
-from .forms import ProductForm, ProductUnitSuccessorForm
-from .services import ProductUnitTransitionError, ProductUnitTransitionService
+from .forms import ProductForm
 from custom_fields.services import CustomFieldService
 from users.permissions import PermissionCode, has_tenant_permission, require_permission
 from inventory.services import audit
@@ -121,63 +120,43 @@ class ProductDetailView(CustomFieldPageContextMixin, LoginRequiredMixin, DetailV
     def get_queryset(self):
         organization = require_organization(self.request)
         require_permission(self.request, PermissionCode.PRODUCT_VIEW)
-        return super().get_queryset().filter(organization=organization)
+        return super().get_queryset().filter(tenant=organization, organization=organization).select_related('sales_unit')
 
     def get_context_data(self, **kwargs):
+        from inventory.box_opening import authorize_opening, validate_box_opening_product
+        from inventory.models import BoxOpeningRule
+        from inventory.services import InventoryError
+        from .packaging import authorize as authorize_stock_configuration
+
         context = super().get_context_data(**kwargs)
-        context["custom_fields"] = CustomFieldService.get_custom_field_values(self.object)
+        product = self.object
+        context['custom_fields'] = CustomFieldService.get_custom_field_values(product)
         context.update(self.get_custom_field_modal_context(target_model="product"))
+        organization = require_organization(self.request)
+        access = {'organization': organization, 'actor': self.request.user,
+                  'support_session': getattr(self.request, 'support_access', None)}
+        try:
+            validate_box_opening_product(organization, product)
+            authorize_opening(**access)
+        except (InventoryError, PermissionDenied):
+            return context
+
+        rule = BoxOpeningRule.objects.filter(
+            tenant=organization, organization=organization,
+            box_product__tenant=organization, box_product__organization=organization,
+            meter_product__tenant=organization, meter_product__organization=organization,
+        ).filter(Q(box_product=product) | Q(meter_product=product)).select_related('box_product', 'meter_product').first()
+        if rule:
+            context['box_opening_rule'] = rule
+        else:
+            try:
+                authorize_stock_configuration(**access, stock=True)
+            except PermissionDenied:
+                pass
+            else:
+                context['can_configure_box'] = True
         return context
 
-
-@login_required
-def product_unit_successor(request, pk):
-    organization = require_organization(request)
-    require_permission(request, PermissionCode.PRODUCT_MANAGE)
-    require_permission(request, PermissionCode.COST_REPORT_VIEW)
-    source = get_object_or_404(
-        Product.objects.unscoped().select_related('sales_unit', 'catalog_category'),
-        pk=pk,
-        tenant=organization,
-    )
-    if source.item_type != Product.ItemType.PHYSICAL or not source.track_stock:
-        raise Http404('Replacement is available for physical stock products only.')
-    if not source.has_unit_history():
-        messages.info(request, 'This product has no transaction history. Edit its unit directly instead.')
-        return redirect('product-update', pk=source.pk)
-
-    form = ProductUnitSuccessorForm(
-        request.POST or None,
-        organization=organization,
-        source_product=source,
-    )
-    if request.method == 'POST' and form.is_valid():
-        try:
-            successor, created = ProductUnitTransitionService.create_successor(
-                organization=organization,
-                source_product_id=source.pk,
-                actor=request.user,
-                transition_key=form.cleaned_data['transition_key'],
-                values=form.cleaned_data,
-            )
-        except ProductUnitTransitionError as exc:
-            form.add_error(None, str(exc))
-        else:
-            if created:
-                messages.success(
-                    request,
-                    f'{successor.name} was created in {successor.get_measure_unit_display()}. '
-                    f'{source.name} was made inactive; its history and stock were not moved.',
-                )
-            else:
-                messages.info(request, 'This unit transition was already completed; no duplicate product was created.')
-            return redirect('product-detail', pk=successor.pk)
-
-    return render(request, 'products/product_unit_successor.html', {
-        'source': source,
-        'form': form,
-        'blockers': ProductUnitTransitionService.blockers(source),
-    })
 
 class ProductCreateView(CustomFieldPageContextMixin, LoginRequiredMixin, CreateView):
     model = Product
@@ -409,23 +388,21 @@ class ProductUpdateView(CustomFieldPageContextMixin, LoginRequiredMixin, UpdateV
         context["has_movement_history"] = getattr(context["form"], "has_movement_history", False)
         organization = require_organization(self.request)
         product = self.object
-        if product.is_active and product.track_stock and product.item_type == Product.ItemType.PHYSICAL:
-            if context["has_movement_history"]:
-                context['can_replace_product_unit'] = has_tenant_permission(
-                    self.request.user, organization, PermissionCode.COST_REPORT_VIEW,
+        if (
+            product.is_active and product.track_stock and not product.is_serialized
+            and product.item_type == Product.ItemType.PHYSICAL
+        ):
+            from .packaging import authorize
+            try:
+                authorize(
+                    organization=organization, actor=self.request.user,
+                    support_session=getattr(self.request, 'support_access', None),
                 )
-            if not product.is_serialized:
-                from .packaging import authorize
-                try:
-                    authorize(
-                        organization=organization, actor=self.request.user,
-                        support_session=getattr(self.request, 'support_access', None),
-                    )
-                except PermissionDenied:
-                    pass
-                else:
-                    context['can_manage_selling_units'] = True
-        categories = ProductCategory.objects.filter(tenant=require_organization(self.request)).prefetch_related('allowed_units')
+            except PermissionDenied:
+                pass
+            else:
+                context['can_manage_selling_units'] = True
+        categories = ProductCategory.objects.filter(tenant=organization).prefetch_related('allowed_units')
         context['unit_rules'] = {
             str(category.pk): {
                 'allowed': [unit.pk for unit in category.allowed_units.all()],
