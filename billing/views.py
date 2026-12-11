@@ -1525,6 +1525,7 @@ def renew_subscription(request, subscription_id: int):
         {
             "form": form,
             "subscription": subscription,
+            "subscription_tax_rate": SubscriptionBillingService.invoice_tax_rate(organization=organization),
             "latest_paid_coverage": latest_paid_coverage,
         },
     )

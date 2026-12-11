@@ -10,6 +10,22 @@ does not infer dates from invoice issue/due dates or today's subscription/packag
 Product duplicate descriptions remain suppressed and internal document notes stay
 staff-only. This presentation is read-only and requires no migration/backfill.
 
+## VAT on recurring internet packages
+
+The first invoice and subsequent invoices issued through Renew use the agreed
+monthly fee, coverage quantity and applicable discounts. JIMS adds 18% VAT when
+the issuing organization's branding has a configured VAT Registration Number
+(VRN). A missing or blank issuer VRN means no VAT is added. The customer's VRN
+identifies the buyer on billing documents. The Renew screen shows the applicable
+rate and the billing service calculates and saves the issued amounts. Authorized
+staff maintain the issuer VRN in Organization Branding.
+
+For an eligible unpaid invoice containing only recurring packages and linked to
+a subscription period, Reissue uses the same default when creating the replacement
+draft. The original amounts remain in the billing history. Settled documents
+follow the existing credit workflow. This change requires no schema migration or
+data backfill.
+
 ## Reporting
 
 The four cards on `/customers/` use tenant-wide subscription data, independent

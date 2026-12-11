@@ -92,8 +92,8 @@ Tax amount = Taxable subtotal x (Tax rate / 100)
 
 Tax-exempt products hazihesabiwi kwenye taxable subtotal.
 
-- Customer mwenye VRN: default tax rate ni 18%.
-- Customer asiye na VRN: default tax rate ni 0%.
+- Kwa invoice za vifurushi vya intaneti zinazotolewa kupitia Renew, VRN ya kampuni inayotoa invoice ndiyo huamua kiwango. Mfumo huongeza 18% ikiwa VRN ya kampuni imewekwa. Ikiwa sehemu hiyo iko wazi, mfumo hautoongeza VAT.
+- Kwa invoice za kawaida zinazotumia chaguo-msingi la mteja, kiwango ni 18% ikiwa mteja ana VRN na 0% ikiwa hana VRN.
 - Tax rate inaweza kuonekana kwenye invoice na reports kulingana na transaction.
 
 ## 4. Payment status na balances

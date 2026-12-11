@@ -14,7 +14,7 @@ from audit.models import AuditLog
 from customers.models import Customer, CustomerSite, InternetService
 from products.models import Product
 from services.models import Package
-from users.models import Organization, TenantMembership
+from users.models import Organization, OrganizationBranding, TenantMembership
 
 from .models import BillingDocument, BillingItem, BillingLineItem, BillingSheet, CustomerSubscription, Promotion, SubscriptionPeriod
 from .numbering import DocumentNumberService
@@ -1934,8 +1934,6 @@ class BillingService:
         state = cls.get_invoice_action_state(organization=organization, invoice=invoice)
         if not state["can_reissue"]:
             raise BillingServiceError("Only unpaid issued invoices without receipts or credit notes can be reissued.")
-        if tax_rate is None:
-            tax_rate = cls.default_tax_rate_for_customer(invoice.customer)
         items = [
             LineItemInput(
                 product_id=item.product_id,
@@ -1961,6 +1959,18 @@ class BillingService:
             for item in invoice.items.all()
         ]
         with transaction.atomic():
+            if tax_rate is None:
+                if (
+                    items
+                    and all(
+                        item.package_id is not None and item.billing_behavior == BillingLineItem.BillingBehavior.RECURRING_MONTHLY
+                        for item in items
+                    )
+                    and SubscriptionPeriod.objects.filter(tenant=organization, organization=organization, invoice=invoice).exists()
+                ):
+                    tax_rate = SubscriptionBillingService.invoice_tax_rate(organization=organization)
+                else:
+                    tax_rate = cls.default_tax_rate_for_customer(invoice.customer)
             original_snapshot = cls._document_snapshot(invoice)
             reissued = cls._store_document(
                 organization=organization,
@@ -2542,6 +2552,15 @@ def last_day_of_month(value: date) -> date:
 
 
 class SubscriptionBillingService:
+    @staticmethod
+    def invoice_tax_rate(*, organization: Organization) -> Decimal:
+        """Use the issuing organization's configured VRN for recurring package VAT."""
+        issuer_vrn = OrganizationBranding.objects.filter(
+            organization=organization,
+            tenant=organization,
+        ).values_list("vrn_number", flat=True).first()
+        return STANDARD_TAX_RATE if (issuer_vrn or "").strip() else ZERO_TAX_RATE
+
     @classmethod
     def format_invoice_description(cls, *, subscription: CustomerSubscription, period: SubscriptionPeriod) -> str:
         """Describe the exact inclusive service period without exposing office topology."""
@@ -2936,6 +2955,7 @@ class SubscriptionBillingService:
                 issue_date=timezone.localdate(),
                 due_date=due_date,
                 status=BillingDocument.Status.ISSUED,
+                tax_rate=cls.invoice_tax_rate(organization=organization),
                 notes=(
                     "Subscription renewal for service period "
                     f"{period.period_start:%d %b %Y} - {period.period_end:%d %b %Y}."
