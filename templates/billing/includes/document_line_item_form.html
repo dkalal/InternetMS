@@ -60,31 +60,31 @@
     </div>
 
     <div class="min-w-0">
-      <label for="{{ item_form.quantity.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only">Quantity</label>
+      <label for="{{ item_form.quantity.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only" data-entry-caption>Quantity</label>
       {{ item_form.quantity }}
       {% if item_form.quantity.errors %}<div id="{{ item_form.quantity.auto_id }}_errors" class="mt-1 text-xs text-rose-600" role="alert">{% for error in item_form.quantity.errors %}<p>{{ error }}</p>{% endfor %}</div>{% endif %}
     </div>
 
     <div class="min-w-0">
-      <label for="{{ item_form.unit_snapshot.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only">Unit</label>
+      <label for="{{ item_form.unit_snapshot.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only" data-entry-caption>Unit</label>
       {{ item_form.unit_snapshot }}
       {% if item_form.unit_snapshot.errors %}<div id="{{ item_form.unit_snapshot.auto_id }}_errors" class="mt-1 text-xs text-rose-600" role="alert">{% for error in item_form.unit_snapshot.errors %}<p>{{ error }}</p>{% endfor %}</div>{% endif %}
     </div>
 
     <div class="min-w-0">
-      <label for="{{ item_form.unit_price.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only">Unit price</label>
+      <label for="{{ item_form.unit_price.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only" data-entry-caption>Unit price</label>
       {{ item_form.unit_price }}
       {% if item_form.unit_price.errors %}<div id="{{ item_form.unit_price.auto_id }}_errors" class="mt-1 text-xs text-rose-600" role="alert">{% for error in item_form.unit_price.errors %}<p>{{ error }}</p>{% endfor %}</div>{% endif %}
     </div>
 
     <div class="min-w-0">
-      <label for="{{ item_form.billing_behavior.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only">Billing</label>
+      <label for="{{ item_form.billing_behavior.id_for_label }}" class="mb-1 block text-xs font-semibold text-slate-600 lg:sr-only" data-entry-caption>Billing</label>
       {{ item_form.billing_behavior }}
       {% if item_form.billing_behavior.errors %}<div id="{{ item_form.billing_behavior.auto_id }}_errors" class="mt-1 text-xs text-rose-600" role="alert">{% for error in item_form.billing_behavior.errors %}<p>{{ error }}</p>{% endfor %}</div>{% endif %}
     </div>
 
     <div class="min-w-0 self-center">
-      <div class="text-xs font-semibold text-slate-500 lg:sr-only">Line total</div>
+      <div class="text-xs font-semibold text-slate-500 lg:sr-only" data-entry-caption>Line total</div>
       <div class="mt-1 truncate text-right text-sm font-bold tabular-nums text-slate-950 js-line-total lg:mt-2">0</div>
     </div>
 

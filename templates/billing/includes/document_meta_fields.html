@@ -1,11 +1,11 @@
-{% for field in primary_fields %}
-  <div class="min-w-0 {% if field.name == 'customer' %}w-full md:max-w-[21rem] md:flex-[1_1_18rem]{% elif field.name == 'site' or field.name == 'sale_pricing_category' %}w-full sm:max-w-[16rem] sm:flex-[1_1_13rem]{% elif field.name == 'issue_date' or field.name == 'due_date' %}w-full sm:max-w-[11rem] sm:flex-[1_1_10rem]{% elif field.name == 'currency' or field.name == 'tax_rate' %}w-full max-w-[9rem] flex-[1_1_7rem]{% elif field.name == 'status' %}w-full sm:max-w-[12rem] sm:flex-[1_1_10rem]{% else %}w-full sm:max-w-[16rem] sm:flex-[1_1_13rem]{% endif %}">
-    {% include "components/form_field.html" with field=field hide_help=True %}
-  </div>
-{% endfor %}
+<div class="jims-entry-fields">
+  {% for field in primary_fields %}
+    <div>{% include "components/form_field.html" with field=field hide_help=True %}</div>
+  {% endfor %}
+</div>
 
 {% if secondary_fields %}
-  <details class="group w-full rounded-lg border border-slate-200 bg-slate-50/70" {% for field in secondary_fields %}{% if field.errors or field.value %}open{% endif %}{% endfor %}>
+  <details class="group mt-3 w-full rounded-lg border border-slate-200 bg-slate-50/70" {% for field in secondary_fields %}{% if field.errors or field.value %}open{% endif %}{% endfor %}>
     <summary class="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-4 py-2.5 text-sm font-semibold text-slate-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-600/30">
       <span>Additional document options</span>
       {% include "components/icons/chevron-down.html" with icon_class="h-4 w-4 text-slate-400 transition group-open:rotate-180" only %}

@@ -19,7 +19,7 @@
                 <button type="button" class="jims-btn jims-btn-secondary jims-btn-compact" data-custom-field-open>Add custom field</button>
             {% endif %}
         </div>
-        <div class="grid grid-cols-1 gap-4 md:grid-cols-2" data-custom-fields-list>
+        <div class="{% if entry_fields %}jims-entry-fields{% else %}grid grid-cols-1 gap-4 md:grid-cols-2{% endif %}" data-custom-fields-list>
             {% for field_name in form.custom_field_names %}
                 <div class="custom-field-item" data-custom-field-item data-field-name="{{ field_name }}">
                     {% include "components/form_field.html" with field=form|get_item:field_name %}

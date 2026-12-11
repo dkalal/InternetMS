@@ -72,7 +72,7 @@
             </dl>
           {% endif %}
 
-          <div class="flex flex-wrap items-start gap-4">
+          <div>
             {% include "billing/includes/document_meta_fields.html" with primary_fields=primary_fields secondary_fields=secondary_fields %}
           </div>
         </section>
@@ -102,7 +102,7 @@
 
           <div class="jims-billing-entry-table">
             {{ formset.management_form }}
-            <div class="jims-line-item-grid jims-line-item-header border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.08em] text-slate-500">
+            <div aria-hidden="true" class="jims-line-item-grid jims-line-item-header border-b border-slate-200 bg-slate-50 px-4 py-2 text-[11px] font-bold uppercase tracking-[0.08em] text-slate-500">
               <div class="text-center" aria-label="Add row below">+</div><div>Item / description</div><div>Qty</div><div>Unit</div><div>Unit price</div><div>Billing</div><div class="text-right">Total</div><div class="text-right">Actions</div>
             </div>
             <div id="line-items-container">

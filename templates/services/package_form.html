@@ -1,9 +1,11 @@
 {% extends 'base.html' %}
+{% load static %}
+{% block extra_css %}<link rel="stylesheet" href="{% static 'inventory/css/entry-tables.css' %}">{% endblock %}
 
 {% block title %}{% if form.instance.pk %}Edit Package{% else %}New Package{% endif %}{% endblock %}
 
 {% block content %}
-<div class="jims-form-page mx-auto w-full max-w-[1100px] space-y-4 pb-8">
+<div class="jims-form-page jims-entry-workspace mx-auto w-full max-w-[1100px] space-y-4 pb-8">
     <header class="sticky top-16 z-20 -mx-4 border-b border-slate-200 bg-slate-50/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-b-lg sm:px-5">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="min-w-0">
@@ -38,53 +40,50 @@
 
         <div class="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_280px] xl:items-start">
             <div class="min-w-0 space-y-4">
-                <section class="rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="package-definition-title">
-                    <div class="mb-5">
+                <section class="rounded-lg border border-slate-200 bg-white p-4" aria-labelledby="package-definition-title">
+                    <div class="mb-3">
                         <p class="text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">Package definition</p>
                         <h2 id="package-definition-title" class="mt-1 text-base font-semibold text-slate-950">Service and availability</h2>
                         <p class="mt-1 text-sm text-slate-500">The package identity and technical speed shown during customer assignment.</p>
                     </div>
-                    <div class="grid grid-cols-1 gap-x-5 gap-y-4 md:grid-cols-12">
-                        <div class="min-w-0 md:col-span-4">{% include "components/form_field.html" with field=form.name %}</div>
-                        <div class="min-w-0 md:col-span-3">{% include "components/form_field.html" with field=form.package_type %}</div>
-                        <div class="min-w-0 md:col-span-2">{% include "components/form_field.html" with field=form.speed %}</div>
-                        <div class="min-w-0 md:col-span-3 md:flex md:items-end">
-                            <div class="w-full rounded-lg border border-slate-200 bg-slate-50/60 p-3">
-                                <div class="flex min-h-11 items-center gap-3">
-                                    {{ form.is_active }}
-                                    <div><label for="{{ form.is_active.id_for_label }}" class="text-sm font-semibold text-slate-900">Active and assignable</label></div>
-                                </div>
-                                {% for error in form.is_active.errors %}<p class="mt-1 text-sm text-rose-600" role="alert">{{ error }}</p>{% endfor %}
-                            </div>
+                    <div class="jims-entry-fields">
+                        <div class="min-w-0">{% include "components/form_field.html" with field=form.name %}</div>
+                        <div class="min-w-0">{% include "components/form_field.html" with field=form.package_type %}</div>
+                        <div class="min-w-0">{% include "components/form_field.html" with field=form.speed %}</div>
+                        <div>
+                            <div class="jims-entry-field-heading" aria-hidden="true">Availability</div>
+                            <label for="{{ form.is_active.id_for_label }}" class="inline-flex min-h-9 cursor-pointer items-center gap-2 text-sm text-slate-700">{{ form.is_active }} Active and assignable</label>
+                            <p id="{{ form.is_active.auto_id }}_helptext" class="text-xs text-slate-500">{{ form.is_active.help_text }}</p>
+                            {% for error in form.is_active.errors %}<p class="text-xs text-rose-600" role="alert">{{ error }}</p>{% endfor %}
                         </div>
-                        <div class="md:col-span-12">{% include "components/form_field.html" with field=form.description hide_help=True %}</div>
+                        <div class="jims-entry-field-wide">{% include "components/form_field.html" with field=form.description hide_help=True %}</div>
                     </div>
                 </section>
 
-                <section class="rounded-lg border border-slate-200 bg-white p-4 sm:p-6" aria-labelledby="pricing-title">
-                    <div class="mb-5">
+                <section class="rounded-lg border border-slate-200 bg-white p-4" aria-labelledby="pricing-title">
+                    <div class="mb-3">
                         <p class="text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">Pricing</p>
                         <h2 id="pricing-title" class="mt-1 text-base font-semibold text-slate-950">Recurring and setup charges</h2>
                         <p class="mt-1 text-sm text-slate-500">Existing package amounts in Tanzanian shillings.</p>
                     </div>
                     <fieldset>
                         <legend class="sr-only">Package pricing</legend>
-                        <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div class="jims-entry-fields">
                             <div>
                                 <label for="{{ form.monthly_fee.id_for_label }}" class="block text-sm font-medium text-slate-800">{{ form.monthly_fee.label }}{% if form.monthly_fee.field.required %}<span class="ml-1 text-rose-600" aria-hidden="true">*</span><span class="sr-only"> required</span>{% endif %}</label>
-                                <div class="relative mt-1.5"><span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-semibold text-slate-500">TZS</span>{{ form.monthly_fee }}</div>
+                                <div class="relative mt-1"><span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-semibold text-slate-500">TZS</span>{{ form.monthly_fee }}</div>
                                 {% for error in form.monthly_fee.errors %}<p class="mt-1 text-sm text-rose-600" role="alert">{{ error }}</p>{% endfor %}
                             </div>
                             <div>
                                 <label for="{{ form.setup_fee.id_for_label }}" class="block text-sm font-medium text-slate-800">{{ form.setup_fee.label }}{% if form.setup_fee.field.required %}<span class="ml-1 text-rose-600" aria-hidden="true">*</span><span class="sr-only"> required</span>{% endif %}</label>
-                                <div class="relative mt-1.5"><span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-semibold text-slate-500">TZS</span>{{ form.setup_fee }}</div>
+                                <div class="relative mt-1"><span class="pointer-events-none absolute inset-y-0 left-3 flex items-center text-xs font-semibold text-slate-500">TZS</span>{{ form.setup_fee }}</div>
                                 {% for error in form.setup_fee.errors %}<p class="mt-1 text-sm text-rose-600" role="alert">{{ error }}</p>{% endfor %}
                             </div>
                         </div>
                     </fieldset>
                 </section>
 
-                {% include "includes/custom_fields_form.html" with compact_collapsed=True %}
+                {% include "includes/custom_fields_form.html" with compact_collapsed=True entry_fields=True %}
             </div>
 
             <aside class="min-w-0 xl:sticky xl:top-40" aria-labelledby="package-preview-title">
@@ -93,7 +92,7 @@
                         <div><p class="text-xs font-semibold uppercase tracking-[0.12em] text-brand-700">At a glance</p><h2 id="package-preview-title" class="mt-1 text-base font-semibold text-slate-950">Package preview</h2></div>
                         <span id="package-state-dot" class="h-2.5 w-2.5 rounded-full {% if form.is_active.value %}bg-emerald-500{% else %}bg-slate-400{% endif %}" aria-hidden="true"></span>
                     </div>
-                    <dl class="mt-5 space-y-4">
+                    <dl class="mt-5 space-y-2">
                         {% include "components/summary_row.html" with label="Package name" value=form.name.value value_id="preview-package-name" live=True %}
                         {% include "components/summary_row.html" with label="Package type" value=form.package_type.value value_id="preview-package-type" live=True %}
                         {% include "components/summary_row.html" with label="Speed" value=form.speed.value value_id="preview-package-speed" live=True %}

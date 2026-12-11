@@ -12,6 +12,7 @@ from playwright.sync_api import expect, sync_playwright
 from billing.models import BillingDocument
 from customers.models import Customer
 from inventory import tests_purchase_workspace as fixtures
+from services.models import Package
 
 
 @override_settings(DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
@@ -104,6 +105,57 @@ class EntryTableBrowserChecks(StaticLiveServerTestCase):
             page.get_by_role('button', name='Add row').click()
             expect(page.locator('[data-purchase-line]')).to_have_count(2)
             expect(page.get_by_role('button', name='Save & Review')).to_be_visible()
+            browser.close()
+
+    def test_requested_forms_reflow_and_customer_package_rows_update(self):
+        tenant = {'organization': self.organization, 'tenant': self.organization}
+        customer = Customer.objects.create(**tenant, name='Internet customer',
+                                           customer_type='internet', location='Moshi')
+        invoice = BillingDocument.objects.create(
+            **tenant, customer=customer, document_type='invoice', status='draft',
+            number='INV-ENTRY-1', issue_date=date.today(), created_by=self.admin,
+        )
+        Package.objects.create(**tenant, name='Home Fiber', package_type='indoor',
+                               speed='20 Mbps', monthly_fee=65000, setup_fee=0)
+        routes = (
+            (reverse('package-create'), '.jims-entry-fields'),
+            (reverse('inventory:stock_adjust'), '.jims-entry-fields'),
+            (reverse('billing:document_edit', args=['invoice', invoice.pk]), '.jims-billing-entry-table'),
+            (reverse('billing:document_create', args=['quotation']), '.jims-billing-entry-table'),
+            (reverse('customer-update', args=[customer.pk]), '.jims-entry-fields'),
+            (reverse('customer-create'), '.jims-entry-fields'),
+        )
+        with sync_playwright() as playwright:
+            browser, page = self.open_browser(playwright)
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            for url, selector in routes:
+                with self.subTest(url=url):
+                    page.set_viewport_size({'width': 1440, 'height': 900})
+                    response = page.goto(self.live_server_url + url)
+                    self.assertEqual(response.status, 200)
+                    if selector == '.jims-billing-entry-table':
+                        page.get_by_role('button', name='Items', exact=True).click()
+                        expect(page.locator('.jims-line-item-header')).to_be_visible()
+                    expect(page.locator(selector).first).to_be_visible()
+                    for width in (1440, 1024, 768, 390, 320):
+                        with self.subTest(width=width):
+                            page.set_viewport_size({'width': width, 'height': 900})
+                            self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth + 1'))
+
+            page.locator('#customer-type-select').select_option('internet')
+            page.locator('[data-package-open]').click()
+            page.locator('[data-package-option]').filter(has_text='Home Fiber').locator('input').check()
+            page.get_by_role('button', name='Use selection').click()
+            selected = page.get_by_role('table', name='Selected service packages')
+            expect(selected.get_by_role('rowheader', name='Home Fiber')).to_be_visible()
+            expect(selected.get_by_role('cell', name='TZS 65,000')).to_be_visible()
+            page.locator('[data-package-open]').click()
+            page.locator('[data-package-option]').filter(has_text='Home Fiber').locator('input').uncheck()
+            page.get_by_role('button', name='Use selection').click()
+            expect(selected).to_be_hidden()
+            expect(page.locator('[data-package-summary-empty]')).to_be_visible()
+            self.assertEqual(errors, [])
             browser.close()
 
     def test_entry_tables_desktop_mobile_and_supplier_errors(self):
