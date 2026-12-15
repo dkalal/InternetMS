@@ -239,7 +239,7 @@ class ProductStockCostFloorFormTests(TestCase):
         self.assertContains(response, '70,000')
         self.assertContains(response, 'data-product-pricing-summary')
         self.assertContains(response, 'aria-label="Pricing summary"')
-        self.assertContains(response, 'sm:w-[176px]')
+        self.assertContains(response, 'aria-label="Product pricing"')
 
         response = self.client.post(url, self.form_data())
         self.assertEqual(response.status_code, 200)

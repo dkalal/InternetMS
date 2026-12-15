@@ -11,6 +11,46 @@ from products import tests_workspace as fixtures
 @override_settings(DEBUG=True, SECURE_SSL_REDIRECT=False, SESSION_COOKIE_SECURE=False,
                    CSRF_COOKIE_SECURE=False, ALLOWED_HOSTS=['localhost', 'testserver'])
 class ProductWorkspaceBrowserChecks(StaticLiveServerTestCase):
+    def test_edit_tables_responsive_controls_and_save(self):
+        from django.urls import reverse
+        from products.models import Product
+        product = Product.objects.create(
+            tenant=self.org, organization=self.org, name='Edit table router',
+            sku='EDIT-TABLE', sales_unit=self.unit, buying_price=10, selling_price=20,
+            track_stock=True, quantity=0,
+        )
+        output = Path(settings.BASE_DIR) / '.backups' / 'product-edit'
+        output.mkdir(parents=True, exist_ok=True)
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(channel='msedge', headless=True)
+            context = browser.new_context()
+            context.add_cookies([{'name': settings.SESSION_COOKIE_NAME,
+                                 'value': self.client.session.session_key,
+                                 'url': self.live_server_url}])
+            cached = Path(settings.BASE_DIR) / '.backups/cart-checkout/tailwind.js'
+            if cached.exists():
+                context.route('https://cdn.tailwindcss.com/**',
+                              lambda route: route.fulfill(path=str(cached), content_type='application/javascript'))
+            page = context.new_page()
+            page.goto(self.live_server_url + reverse('product-update', args=[product.pk]))
+            for width in (1440, 800, 390):
+                page.set_viewport_size({'width': width, 'height': 1000})
+                expect(page.get_by_label('Name / brand', exact=False)).to_be_visible()
+                expect(page.locator('.product-edit-table')).to_have_count(3)
+                self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= innerWidth'))
+                page.screenshot(path=str(output / f'edit-{width}.png'), full_page=True)
+            page.locator('#id_allow_wholesale').check()
+            expect(page.locator('#id_wholesale_price')).to_be_visible()
+            page.locator('#id_wholesale_price').fill('18')
+            page.locator('#id_wholesale_min_quantity').fill('3')
+            page.locator('#id_name').fill('Updated table router')
+            page.get_by_role('button', name='Save changes', exact=True).click()
+            page.wait_for_url('**/products/')
+            browser.close()
+        product.refresh_from_db()
+        self.assertEqual(product.name, 'Updated table router')
+        self.assertTrue(product.allow_wholesale)
+
     def setUp(self):
         from tempfile import TemporaryDirectory
         self.media = TemporaryDirectory()

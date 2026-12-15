@@ -523,7 +523,7 @@ class CartForm(TenantFormMixin, forms.ModelForm):
         widgets = {'notes': forms.Textarea(attrs={'rows': 4, 'placeholder': 'Example: Parcel received at the office by Asha Juma, +255 712 345 678.'})}
         help_texts = {
             # 'customer': 'Leave blank for a walk-in customer.',
-            'walk_in_name': 'Optional name to print when no customer record is selected.',
+            # 'walk_in_name': 'Optional name to print when no customer record is selected.',
             'shipping_address': 'Optional delivery address for this walk-in sale only. Leave blank for collection.',
             'sale_pricing_category': 'Customer category is automatic unless an authorized override is selected.',
             'discount_amount': 'Cart-wide discount applied after line discounts.',
@@ -546,8 +546,13 @@ class CartForm(TenantFormMixin, forms.ModelForm):
         )
         self.fields['customer'].queryset = Customer.objects.filter(tenant=organization, status=Customer.Status.ACTIVE)
         self.fields['customer'].required = False
+        self.fields['customer'].widget.attrs['data-search-placeholder'] = 'Search…'
+        pricing_labels = {
+            Cart.SalePricingCategory.CUSTOMER_TIER: 'Automatic',
+            Cart.SalePricingCategory.LEGACY_RETAIL: 'Original sale pricing',
+        }
         self.fields['sale_pricing_category'].choices = [
-            (category, 'Original sale pricing' if category == Cart.SalePricingCategory.LEGACY_RETAIL else label)
+            (category, pricing_labels.get(category, label))
             for category, label in Cart.SalePricingCategory.choices
             if category != Cart.SalePricingCategory.LEGACY_RETAIL or self.instance.sale_pricing_category == category
         ]

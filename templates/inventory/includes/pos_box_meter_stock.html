@@ -1,0 +1,16 @@
+{% load number_display %}
+<dl class="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-slate-600">
+  <div>
+    <dt class="sr-only">Sealed boxes</dt>
+    <dd class="whitespace-nowrap"><strong class="tabular-nums">{{ product.pos_sealed_boxes|quantity_display }}</strong> sealed</dd>
+  </div>
+  <div>
+    <dt class="sr-only">Meters ready to sell</dt>
+    <dd class="whitespace-nowrap"><strong class="tabular-nums">{{ product.pos_open_meters|quantity_display }} m</strong> ready</dd>
+  </div>
+</dl>
+{% if product.pos_sealed_boxes > 0 %}
+  {% if product.pos_open_meters == 0 and can_open_box %}
+    <a href="{% url 'inventory:box_opening_confirm' product.pos_box_rule.pk %}?next={{ request.get_full_path|urlencode:'' }}" class="jims-btn jims-btn-secondary jims-btn-compact mt-2">Open one box</a>
+  {% endif %}
+{% endif %}

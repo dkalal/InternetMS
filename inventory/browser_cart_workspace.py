@@ -114,14 +114,16 @@ class CartWorkspaceBrowserChecks(fixtures.CartFixture, CartBrowser, StaticLiveSe
                 if width < 1200:
                     page.locator('[data-cart-tab=cart]').click()
                 page.get_by_role('tab', name='Customer', exact=True).click()
-                fields = page.locator('.pos-customer-grid > div')
+                table = page.locator('.pos-customer-table')
+                fields = table.locator('tbody td')
                 boxes = [fields.nth(index).bounding_box() for index in range(3)]
-                available = page.locator('#pos-customer-fields').evaluate('(el) => el.clientWidth - 32')
-                if available >= 360:
+                if width >= 800:
+                    expect(table.get_by_role('columnheader')).to_have_count(3)
                     self.assertLess(max(box['y'] for box in boxes) - min(box['y'] for box in boxes), 2)
                     self.assertLess(boxes[0]['x'], boxes[1]['x'])
                     self.assertLess(boxes[1]['x'], boxes[2]['x'])
                 else:
+                    expect(table.locator('thead')).to_be_hidden()
                     self.assertLess(boxes[0]['y'], boxes[1]['y'])
                     self.assertLess(boxes[1]['y'], boxes[2]['y'])
                 self.assertTrue(page.evaluate('document.documentElement.scrollWidth <= window.innerWidth'))

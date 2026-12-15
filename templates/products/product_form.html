@@ -15,7 +15,7 @@
       <h1 class="jims-page-title mt-1">{% if form.instance.pk %}Edit {{ form.instance.name }}{% else %}Add product or service{% endif %}</h1>
     </div>
     {% if form.instance.pk and INVENTORY_CAN_MANAGE_STOCK and INVENTORY_CAN_VIEW_COSTS and form.instance.is_active and form.instance.item_type == 'physical' and form.instance.track_stock and not form.instance.is_serialized and not form.instance.track_expiry and not form.instance.packaging_enabled and not form.instance.box_opening_target %}
-      <a href="{% url 'inventory:box_opening_configure' form.instance.pk %}" class="jims-btn jims-btn-secondary">{% if form.instance.box_opening_source %}Box and meter SKUs{% else %}Link a meter SKU{% endif %}</a>
+      <a href="{% url 'inventory:box_opening_configure' form.instance.pk %}" class="jims-btn jims-btn-secondary">{% if form.instance.box_opening_source %}Box and meter products{% else %}Link meter product{% endif %}</a>
     {% endif %}
     {% if not embedded_create %}<a href="{% url 'product-list' %}" class="jims-btn jims-btn-secondary">Back to catalog</a>{% endif %}
   </header>
@@ -45,6 +45,32 @@
       <section id="product-basics" class="jims-product-form-row p-4 sm:p-5" aria-labelledby="product-basics-title">
         <h2 id="product-basics-title" class="mb-3 font-semibold text-slate-950">General</h2>
         <div class="min-w-0">
+        {% if form.instance.pk %}
+        <div class="product-edit-table-wrap" tabindex="0" role="region" aria-label="General product details">
+          <table class="product-edit-table product-edit-general">
+            <thead>
+              <tr>
+                <th scope="col">{{ form.name.label }}{% if form.name.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.item_type.label }}{% if form.item_type.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.is_active.label }}{% if form.is_active.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.catalog_category.label }}{% if form.catalog_category.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.sales_unit.label }}{% if form.sales_unit.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.sku.label }}{% if form.sku.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{% include "components/form_field.html" with field=form.name hide_help=True %}</td>
+                <td>{% include "components/form_field.html" with field=form.item_type hide_help=True %}</td>
+                <td>{% include "products/includes/inline_checkbox.html" with field=form.is_active hide_help=True %}</td>
+                <td>{% include "components/form_field.html" with field=form.catalog_category hide_help=True %}</td>
+                <td>{% include "components/form_field.html" with field=form.sales_unit hide_help=True %}</td>
+                <td>{% include "components/form_field.html" with field=form.sku hide_help=False %}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        {% else %}
         <div class="jims-product-form-fields jims-product-edit-general">
         <div class="jims-product-edit-field-group flex flex-wrap items-end gap-x-4 gap-y-3">
           <div class="w-full min-w-0 sm:w-[320px]">{% include "components/form_field.html" with field=form.name hide_help=True %}</div>
@@ -60,6 +86,7 @@
           <div class="w-full min-w-0 sm:w-[190px]">{% include "components/form_field.html" with field=form.sku %}</div>
         </div>
         </div>
+        {% endif %}
         {% if can_manage_selling_units %}
         <div class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 p-3">
           <div>
@@ -92,6 +119,34 @@
         <h2 id="product-pricing-title" class="mb-3 font-semibold text-slate-950">Pricing</h2>
         <div class="min-w-0">
         {% if form.current_cost_floor is not None %}<div class="mb-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="note"><strong>Minimum selling threshold:</strong> above TZS {{ form.current_cost_floor|number_display:6 }} per {{ form.instance.get_measure_unit_display }}{% if form.movement_backed_cost %}, based on the weighted-average cost of stock on hand{% endif %}.</div>{% endif %}
+        {% if form.instance.pk %}
+        <div class="product-edit-table-wrap" tabindex="0" role="region" aria-label="Product pricing">
+          <table class="product-edit-table ">
+            <thead>
+              <tr>
+                <th scope="col">{{ form.buying_price.label }}{% if form.buying_price.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.selling_price.label }}{% if form.selling_price.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.technician_price.label }}{% if form.technician_price.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.tax_eligible.label }}{% if form.tax_eligible.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.allow_wholesale.label }}{% if form.allow_wholesale.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{% include "components/form_field.html" with field=form.buying_price hide_help=True %}</td>
+                <td>{% include "components/form_field.html" with field=form.selling_price hide_help=True %}</td>
+                <td>{% include "components/form_field.html" with field=form.technician_price hide_help=True %}</td>
+                <td>{% include "products/includes/inline_checkbox.html" with field=form.tax_eligible hide_help=True %}</td>
+                <td>{% include "products/includes/inline_checkbox.html" with field=form.allow_wholesale hide_help=True %}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="mt-3 grid gap-3 sm:grid-cols-2" data-wholesale-panel>
+          {% include "components/form_field.html" with field=form.wholesale_price hide_help=True %}
+          {% include "components/form_field.html" with field=form.wholesale_min_quantity hide_help=True %}
+        </div>
+        {% else %}
         <div class="jims-product-form-fields">
         <div class="jims-product-edit-field-group flex flex-wrap items-start gap-x-4 gap-y-3">
           <div class="w-full min-w-0 sm:w-[176px]">{% include "components/form_field.html" with field=form.buying_price hide_help=True %}</div>
@@ -107,6 +162,7 @@
           <div class="w-full sm:w-[176px]">{% include "components/form_field.html" with field=form.wholesale_min_quantity hide_help=True %}</div>
         </div>
         </div>
+        {% endif %}
         <details class="mt-3 text-xs text-slate-600"><summary class="cursor-pointer font-medium text-brand-700">Pricing guidance</summary><p class="mt-1">Technician price uses the standard selling price when blank. Gross margin and margin rate are guidance based on buying price and standard selling price.</p></details>
         </div>
       </section>
@@ -115,12 +171,35 @@
       <section id="product-inventory" class="jims-product-form-row p-4 sm:p-5" data-physical-only aria-labelledby="product-inventory-title">
         <h2 id="product-inventory-title" class="mb-2 font-semibold text-slate-950">Inventory</h2>
         <div class="min-w-0">
+        {% if form.instance.pk %}
+        <div class="product-edit-table-wrap" tabindex="0" role="region" aria-label="Inventory settings">
+          <table class="product-edit-table ">
+            <thead>
+              <tr>
+                <th scope="col">{{ form.track_stock.label }}{% if form.track_stock.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col">{{ form.is_serialized.label }}{% if form.is_serialized.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col" data-stock-only>{{ form.reorder_threshold.label }}{% if form.reorder_threshold.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+                <th scope="col" data-stock-only>{{ form.track_expiry.label }}{% if form.track_expiry.field.required %}<span class="text-rose-600"> *</span>{% endif %}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td>{% include "products/includes/inline_checkbox.html" with field=form.track_stock hide_help=True %}</td>
+                <td>{% include "products/includes/inline_checkbox.html" with field=form.is_serialized hide_help=True %}</td>
+                <td data-stock-only>{% include "components/form_field.html" with field=form.reorder_threshold hide_help=True %}</td>
+                <td data-stock-only>{% include "products/includes/inline_checkbox.html" with field=form.track_expiry hide_help=True %}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        {% else %}
         <div class="jims-product-form-fields flex flex-wrap items-end gap-x-6 gap-y-2">
           {% include "products/includes/inline_checkbox.html" with field=form.track_stock %}
           {% include "products/includes/inline_checkbox.html" with field=form.is_serialized %}
           <div data-stock-only class="w-full sm:w-[112px]">{% include "components/form_field.html" with field=form.reorder_threshold hide_help=True %}</div>
           <div data-stock-only>{% include "products/includes/inline_checkbox.html" with field=form.track_expiry %}</div>
         </div>
+        {% endif %}
         <div class="mt-3 hidden rounded-lg border border-brand-200 bg-brand-50 px-3 py-2 text-sm text-brand-900" data-serialized-only role="status">
           <strong>Serial numbers are recorded with stock.</strong> Save this catalog item first, then enter one unique serial number for every unit received or added.
         </div>

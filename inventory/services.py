@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from audit.models import AuditLog
@@ -457,10 +457,18 @@ class InventoryService:
         from .packaging_sales import validate_sale_line, validate_selection, selections_for, post_allocations
         from .models import StockContainer
         container_ids = []
+        linked_product_ids = set()
+        linked_rules = BoxOpeningRule.objects.unscoped().filter(
+            tenant=organization, organization=organization,
+        ).filter(Q(box_product_id__in=products) | Q(meter_product_id__in=products))
+        for box_id, meter_id in linked_rules.values_list('box_product_id', 'meter_product_id'):
+            linked_product_ids.update((box_id, meter_id))
         for line in product_lines:
             if line.product_id not in products:
                 raise PermissionDenied('Invoice product unavailable in the active tenant.')
             line.product = products[line.product_id]
+            if line.product_id in linked_product_ids and line.quantity != line.quantity.to_integral_value():
+                raise InventoryError('Sell linked box and meter products in whole quantities. Review the invoice.')
             if line.product.packaging_enabled or line.unit_factor is not None:
                 try:
                     validate_sale_line(organization=organization, line=line)

@@ -16,6 +16,11 @@ can post the opening. Configuration requires product update, inventory adjustmen
 permissions. Super Administrator access follows the audited support policy. The opening page
 shows quantities and keeps cost data in the inventory ledger.
 
+The Cart Builder shows sealed boxes and meters ready to sell on either product card.
+Sell an intact box with **Add box**. A user with stock-opening permission can use
+**Open one box** from either card when the meter balance is zero and a sealed box is available.
+Stock is checked again on the server when an opening or sale posts.
+
 ## Posting
 
 - The server verifies both SKUs belong to the active tenant. It locks their product rows by ID,

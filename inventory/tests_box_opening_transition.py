@@ -89,7 +89,7 @@ class BoxOpeningTransitionTests(ReceiptFixture, TestCase):
         self.client.force_login(self.actor)
         url = self.client.post(reverse('inventory:cart_create')).url
         response = self.client.get(url, {'q': rule.box_product.sku})
-        self.assertContains(response, 'Use the remaining 205 m')
+        self.assertNotContains(response, 'Use the remaining')
         self.assertNotContains(response, 'Open one box')
         opening = dict(organization=self.org, actor=self.actor, rule_id=rule.pk,
                        request_key=uuid4(), previous_opening_id=None)

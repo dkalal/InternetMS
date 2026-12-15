@@ -1487,6 +1487,7 @@ def _pos_catalog(request, cart, lines):
     catalog = Product.objects.filter(tenant_id=cart.tenant_id, is_active=True).select_related(
         'catalog_category', 'inventory_balance', 'sales_unit', 'box_opening_target',
         'box_opening_source__meter_product__inventory_balance',
+        'box_opening_target__box_product__inventory_balance',
     ).annotate(has_cost_movement=Exists(cost_movement)).order_by('name')
     if not packaging_enabled:
         catalog = catalog.filter(packaging_enabled=False)
@@ -1500,15 +1501,20 @@ def _pos_catalog(request, cart, lines):
         quantities[line.product_id] = quantities.get(line.product_id, Decimal('0')) + (line.base_quantity or line.quantity)
     for product in catalog:
         product.pos_piece_selection = packaging_enabled and product.packaging_enabled
-        rule = getattr(product, 'box_opening_source', None)
+        rule = getattr(product, 'box_opening_source', None) or getattr(product, 'box_opening_target', None)
         if rule and rule.tenant_id == rule.organization_id == cart.tenant_id:
-            meter = rule.meter_product
-            meter_balance = getattr(meter, 'inventory_balance', None)
-            if meter.tenant_id == meter.organization_id == cart.tenant_id and (
-                meter_balance is None or meter_balance.tenant_id == meter_balance.organization_id == cart.tenant_id
+            box, meter = rule.box_product, rule.meter_product
+            if all(
+                item.tenant_id == item.organization_id == cart.tenant_id and item.is_active
+                and (
+                    (balance := getattr(item, 'inventory_balance', None)) is None
+                    or balance.tenant_id == balance.organization_id == cart.tenant_id
+                )
+                for item in (box, meter)
             ):
                 product.pos_box_rule = rule
-                product.pos_remaining_meters = meter.available_stock
+                product.pos_sealed_boxes = box.available_stock
+                product.pos_open_meters = meter.available_stock
         product.cart_quantity = quantities.get(product.pk, Decimal('0'))
         product.in_cart = product.pk in quantities
         product.pos_price, product.pos_pricing_mode = CartService.line_pricing(

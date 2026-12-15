@@ -19,7 +19,7 @@ from users.models import Organization, TenantMembership
 
 from .box_opening import configure_box_opening, latest_opening_id, open_box
 from .box_opening_views import METER_PAGE_SIZE
-from .models import BoxOpening, InventoryBalance, InventorySaleLine, Purchase, PurchaseLine, StockMovement, Supplier
+from .models import BoxOpening, InventoryBalance, InventorySale, InventorySaleLine, Purchase, PurchaseLine, StockMovement, Supplier
 from .services import InventoryError, InventoryService
 
 
@@ -205,7 +205,7 @@ class BoxOpeningTests(BoxOpeningFixture, TestCase):
         self.assertContains(cart, self.box.sku)
         self.assertContains(cart, self.meter.sku)
         self.assertContains(cart, reverse('inventory:box_opening_confirm', args=(self.rule.pk,)))
-        self.assertContains(cart, '10 Box in stock')
+        self.assertContains(cart, '10</strong> sealed')
 
     def test_stock_workspace_guides_setup_and_opening_for_the_allowed_roles(self):
         new_box = self.product('UNLINKED-BOX', 'Box', 100, 200)
@@ -221,7 +221,7 @@ class BoxOpeningTests(BoxOpeningFixture, TestCase):
         self.assertContains(response, setup)
         self.assertContains(response, confirm)
         self.assertNotContains(response, self.meter.sku)
-        self.assertContains(self.client.get(setup), 'Link SKUs')
+        self.assertContains(self.client.get(setup), 'Link products')
 
         self.client.force_login(self.sales)
         response = self.client.get(workspace)
@@ -314,6 +314,37 @@ class BoxOpeningTests(BoxOpeningFixture, TestCase):
         line.refresh_from_db()
         self.assertEqual(line.quantity, Decimal('285'))
         self.assertEqual(self.balance(self.meter).quantity, Decimal('305'))
+
+
+    def test_meter_search_shows_paired_stock_and_offers_opening_when_empty(self):
+        self.client.force_login(self.sales)
+        cart = self.client.post(reverse('inventory:cart_create'))
+        url = cart.url + '?q=CABLE-M'
+        confirm_url = reverse('inventory:box_opening_confirm', args=(self.rule.pk,))
+        response = self.client.get(url)
+        self.assertContains(response, 'Sealed boxes')
+        self.assertContains(response, 'Meters ready to sell')
+        self.assertContains(response, confirm_url)
+        self.assertNotContains(response, f'data-pos-product-card="{self.box.pk}"')
+        self.open()
+        response = self.client.get(url)
+        self.assertContains(response, '305 m')
+        self.assertNotContains(response, confirm_url)
+
+    def test_invoice_issued_before_link_cannot_sell_a_fraction_of_a_box(self):
+        box = self.product('OLD-BOX', 'Box', 100, 200)
+        meter = self.product('OLD-M', 'Meter', 1, 3)
+        self.receive(box, 2)
+        invoice = self.invoice(box, '1.5')
+        self.configure(box_id=box.pk, meter_id=meter.pk)
+        with self.assertRaisesMessage((InventoryError, BillingServiceError), 'whole quantities'):
+            BillingService.create_receipt_from_invoice(
+                organization=self.org, created_by=self.manager, invoice_id=invoice.pk,
+                amount_paid=invoice.total, payment_method='cash', payment_reference='OLD-BOX-PAYMENT',
+            )
+        self.assertEqual(self.balance(box).quantity, 2)
+        self.assertFalse(InventoryBalance.objects.filter(product=meter).exists())
+        self.assertFalse(InventorySale.objects.get(invoice=invoice).stock_deducted)
 
 
 @skipUnlessDBFeature('has_select_for_update')
