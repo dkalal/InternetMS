@@ -10,7 +10,7 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from audit.models import AuditLog
-from billing.services import BillingService, LineItemInput
+from billing.services import BillingService, BillingServiceError, LineItemInput
 from products.models import Product
 from users.permissions import membership_for
 
@@ -89,20 +89,18 @@ class BoxOpeningTransitionTests(ReceiptFixture, TestCase):
         self.client.force_login(self.actor)
         url = self.client.post(reverse('inventory:cart_create')).url
         response = self.client.get(url, {'q': rule.box_product.sku})
-        self.assertContains(response, 'Use the remaining 205 m')
-        self.assertNotContains(response, 'Open one box')
+        self.assertContains(response, 'Open rolls: 0 m total')
         opening = dict(organization=self.org, actor=self.actor, rule_id=rule.pk,
                        request_key=uuid4(), previous_opening_id=None)
-        with self.assertRaisesMessage(InventoryError, 'Use the remaining meters'):
+        # A packaging transition is not Box Opening provenance. No inferred roll.
+        with self.assertRaisesMessage(InventoryError, 'Count and reconcile'):
             open_box(**opening)
-        remaining_sale = self.sell(205)
-        self.assertEqual(InventorySaleLine.objects.get(billing_line__document=remaining_sale).cost_total, meter.total_value)
-        response = self.client.get(url, {'q': rule.box_product.sku})
-        self.assertContains(response, 'Open one box')
-        self.assertTrue(open_box(**opening)[1])
+        with self.assertRaisesMessage(BillingServiceError, 'Count and reconcile'):
+            self.sell(205)
         meter.refresh_from_db()
         box.refresh_from_db()
-        self.assertEqual((meter.quantity, box.quantity), (305, 5))
+        self.assertEqual((meter.quantity, box.quantity), (205, 6))
+        self.assertEqual(InventorySaleLine.objects.filter(billing_line__document=self.paid_invoice).count(), 1)
 
     def test_failed_count_and_permission_leave_draft_stock_and_catalog_unchanged(self):
         with self.assertRaises(PermissionDenied):

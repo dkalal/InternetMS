@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from audit.models import AuditLog
@@ -339,6 +339,8 @@ class InventoryService:
         quantity_delta = money(raw_quantity)
         if quantity_delta == 0:
             raise InventoryError('Adjustment quantity cannot be zero.')
+        if quantity_delta < 0 and BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
+            raise InventoryError("Linked meter write-down requires an audited roll reconciliation.")
         if quantity_delta > 0 and BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
             raise InventoryError('Use box opening to increase stock for this meter SKU.')
         if product.item_type == Product.ItemType.SERVICE or not product.track_stock:
@@ -440,7 +442,8 @@ class InventoryService:
         return sale
 
     @classmethod
-    def complete_invoice_sale(cls, *, organization, invoice: BillingDocument, receipt: BillingDocument, actor):
+    @transaction.atomic
+    def complete_invoice_sale(cls, *, organization, invoice: BillingDocument, receipt: BillingDocument, actor, support_session=None):
         sale = cls.ensure_invoice_sale(organization=organization, invoice=invoice)
         if sale is None:
             return None
@@ -457,10 +460,18 @@ class InventoryService:
         from .packaging_sales import validate_sale_line, validate_selection, selections_for, post_allocations
         from .models import StockContainer
         container_ids = []
+        linked_product_ids = set()
+        linked_rules = BoxOpeningRule.objects.unscoped().filter(
+            tenant=organization, organization=organization,
+        ).filter(Q(box_product_id__in=products) | Q(meter_product_id__in=products))
+        for box_id, meter_id in linked_rules.values_list('box_product_id', 'meter_product_id'):
+            linked_product_ids.update((box_id, meter_id))
         for line in product_lines:
             if line.product_id not in products:
                 raise PermissionDenied('Invoice product unavailable in the active tenant.')
             line.product = products[line.product_id]
+            if line.product_id in linked_product_ids and line.quantity != line.quantity.to_integral_value():
+                raise InventoryError('Sell linked box and meter products in whole quantities. Review the invoice.')
             if line.product.packaging_enabled or line.unit_factor is not None:
                 try:
                     validate_sale_line(organization=organization, line=line)
@@ -472,6 +483,17 @@ class InventoryService:
                 cls._locked_product_and_balance(organization=organization, product_id=product.pk, packaging_receipt=product.packaging_enabled)
         locked_containers = {c.pk: c for c in StockContainer.objects.unscoped().select_for_update().filter(
             tenant=organization, organization=organization, pk__in=container_ids).order_by('pk')}
+        from .cable_rolls import verified_rolls, choose_roll, consume, authorize_sale
+        meter_ids = set(linked_rules.values_list('meter_product_id', flat=True))
+        if meter_ids.intersection(products):
+            authorize_sale(organization=organization, actor=actor, support_session=support_session)
+        selected_rolls = {}
+        for product_id in sorted(meter_ids.intersection(products)):
+            product = products[product_id]
+            _, balance = cls._locked_product_and_balance(organization=organization, product_id=product_id)
+            rolls = verified_rolls(organization=organization, product=product, quantity=balance.quantity)
+            required = sum((entry.quantity for entry in product_lines if entry.product_id == product_id), Decimal(0))
+            selected_rolls[product_id] = choose_roll(rolls, required)
         for line in product_lines:
             if line.unit_factor is not None:
                 continue
@@ -511,6 +533,7 @@ class InventoryService:
             allocated_discount = discount_shares[line.pk]
             net_revenue = money(line.line_total - allocated_discount)
             cost_total = Decimal('0.00')
+            cable_roll = selected_rolls.get(product.pk)
 
             if product.item_type == Product.ItemType.PHYSICAL and product.track_stock:
                 locked_product, balance = cls._locked_product_and_balance(organization=organization, product_id=product.pk,
@@ -561,22 +584,11 @@ class InventoryService:
                             (balance.quantity - quantity) * movement_unit_cost,
                         )
                     else:
-                        opening = BoxOpening.objects.unscoped().filter(
-                            tenant=organization, organization=organization,
-                            rule__tenant=organization, rule__meter_product=product,
-                        ).order_by('-pk').first()
-                        if opening:
-                            # Allocate the original box cost across cuts, including the final rounding residual.
-                            exact_meter_cost = opening.transferred_cost / opening.meters
+                        if cable_roll:
+                            exact_meter_cost = cable_roll.opening.transferred_cost / cable_roll.opening.meters
                             stock_cost_floor = max(stock_cost_floor, exact_meter_cost)
-                            cost_total = money(balance.quantity * exact_meter_cost) - money(
-                                (balance.quantity - quantity) * exact_meter_cost,
-                            )
-                        elif BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
-                            # A converted meter SKU may start with a counted remainder.
-                            cost_total = money(balance.quantity * movement_unit_cost) - money(
-                                (balance.quantity - quantity) * movement_unit_cost,
-                            )
+                            movement_unit_cost = cost(exact_meter_cost)
+                            cost_total = consume(cable_roll, quantity)
                         else:
                             cost_total = money(quantity * movement_unit_cost)
 
@@ -590,7 +602,13 @@ class InventoryService:
                     )
 
                 balance.quantity = stock_quantity(balance.quantity - quantity)
-                balance.save(update_fields=['quantity', 'updated_at'])
+                if cable_roll:
+                    from .models import CableRoll
+                    remaining_value = sum(CableRoll.objects.unscoped().filter(
+                        tenant=organization, opening__rule__meter_product=product,
+                    ).values_list('remaining_cost', flat=True), Decimal(0))
+                    balance.average_cost = cost(remaining_value / balance.quantity) if balance.quantity else Decimal(0)
+                balance.save(update_fields=['quantity', 'average_cost', 'updated_at'])
                 cls._sync_legacy_stock(locked_product, balance)
                 movement = StockMovement.objects.create(
                     organization=organization,
@@ -610,6 +628,7 @@ class InventoryService:
             InventorySaleLine.objects.create(
                 sale=sale,
                 billing_line=line,
+                cable_roll=cable_roll,
                 cost_total=cost_total,
                 net_revenue=net_revenue,
             )

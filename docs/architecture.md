@@ -114,7 +114,11 @@ All balance mutations go through `InventoryService` under `transaction.atomic()`
 
 Each product has one selected sales/stock unit. Its buying price, purchase quantity, purchase unit cost, stock balance, and selling prices all refer to that same unit. Purchasing in packages and converting into smaller stock units is intentionally deferred and is not an active workflow.
 
-[Box opening](box_opening.md) is a separate inventory operation for a tenant-configured pair of SKUs. It posts one sealed box out and the configured whole meters in after receiving, while preserving both SKUs' stock units and purchase history.
+[Box opening](box_opening.md) is a separate inventory operation for a tenant-configured pair of SKUs. It posts one sealed box out and the configured whole meters in after receiving, while preserving both SKUs' stock units and purchase history. Each opening creates an identified
+continuous CableRoll. A paid sale uses one smallest sufficient roll per product, preserves
+other remainders, and snapshots the supplying roll and its cost on InventorySaleLine.
+SKU meter quantity equals roll remainders; unproven legacy balances block new writes pending
+reviewed counting/reconciliation. See the continuous-piece contract in box_opening.md.
 
 Cart Builder uses one sales unit per SKU by default. The older single-SKU
 commercial-unit and piece picker is disabled. Existing drafts with those items

@@ -17,24 +17,21 @@
       <dl class="space-y-3 text-sm">
         <div class="flex flex-wrap justify-between gap-2">
           <dt>Sealed boxes</dt>
-          <dd class="font-semibold">{{ boxes|quantity_display }}{% if boxes >= 1 and meters == 0 %} → {{ boxes_after|quantity_display }}{% endif %}</dd>
+          <dd class="font-semibold">{{ boxes|quantity_display }}{% if boxes >= 1 %} → {{ boxes_after|quantity_display }}{% endif %}</dd>
         </div>
         <div class="flex flex-wrap justify-between gap-2">
           <dt>{{ rule.meter_product.name }} ({{ rule.meter_product.sku }})</dt>
-          <dd class="font-semibold">{{ meters|quantity_display }} m{% if boxes >= 1 and meters == 0 %} → {{ rule.meters_per_box }} m{% endif %}</dd>
+          <dd class="font-semibold">{{ meters|quantity_display }} m{% if boxes >= 1 %} → {{ meters_after|quantity_display }} m{% endif %}</dd>
         </div>
       </dl>
-      {% if meters != 0 %}
-        <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">Use the remaining meters before opening another box.</p>
-      {% elif boxes < 1 %}
-        <p class="rounded-lg bg-amber-50 p-3 text-sm text-amber-900" role="status">No sealed box is available to open.</p>
-      {% else %}
-        <p class="text-sm text-slate-600">Open one sealed box after confirming. This records an inventory movement for both SKUs.</p>
-      {% endif %}
+      <label class="block text-sm font-medium" for="requested_meters">Required continuous length (whole meters)</label>
+      <input class="jims-input" type="number" id="requested_meters" name="requested_meters" min="1" max="{{ rule.meters_per_box }}" step="1" value="{{ requested_meters }}" {% if meters > 0 %}required{% endif %}>
+      <p class="text-sm text-slate-600">Use the remaining meters if one roll fits the required length. Existing roll remainders are preserved. If a roll already fits this length, use it first. Cut cable only after successful sale posting.</p>
+      {% if boxes < 1 %}<p role="status">No sealed box is available to open.</p>{% endif %}
     </div>
     <div class="jims-form-actions flex flex-wrap justify-end gap-2">
       <a class="jims-btn jims-btn-secondary" href="{{ return_to }}">Back</a>
-      {% if boxes >= 1 and meters == 0 %}<button class="jims-btn jims-btn-primary" type="submit" data-loading-label="Recording…">Confirm opening</button>{% endif %}
+      {% if boxes >= 1 %}<button class="jims-btn jims-btn-primary" type="submit" data-loading-label="Recording…">Confirm opening</button>{% endif %}
     </div>
   </form>
 </div>

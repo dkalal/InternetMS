@@ -169,6 +169,7 @@ def confirm(request, pk):
     return_to = _return_to(request, reverse('product-detail', args=(rule.box_product_id,)))
     identity = [organization.pk, request.user.pk, rule.pk]
     error = None
+    required_length = (request.POST if request.method == 'POST' else request.GET).get('requested_meters', '').strip()
     if request.method == 'POST':
         try:
             token = signing.loads(request.POST.get('confirmation', ''), salt='inventory.box-opening', max_age=1800)
@@ -177,6 +178,7 @@ def confirm(request, pk):
             opening, created = open_box(
                 organization=organization, actor=request.user, support_session=support,
                 rule_id=rule.pk, request_key=token['key'], previous_opening_id=token['previous'],
+                requested_meters=int(required_length) if len(required_length) <= 10 and required_length.isascii() and required_length.isdigit() else (0 if required_length else None),
             )
         except (signing.BadSignature, KeyError):
             error = 'Your confirmation expired. Review the current stock and try again.'
@@ -196,6 +198,7 @@ def confirm(request, pk):
     meters = rule.meter_product.available_stock
     return render(request, 'inventory/box_opening_confirm.html', {
         'rule': rule, 'boxes': boxes, 'meters': meters, 'boxes_after': boxes - 1,
+        'meters_after': meters + rule.meters_per_box, 'requested_meters': required_length,
         'return_to': return_to, 'error': error,
         'confirmation': signing.dumps(
             {'identity': identity, 'key': str(uuid4()), 'previous': previous}, salt='inventory.box-opening',

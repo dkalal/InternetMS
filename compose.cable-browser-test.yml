@@ -1,0 +1,8 @@
+# Synthetic browser verification override; combine only with compose.packaging-test.yml.
+services:
+  db:
+    ports:
+      - "127.0.0.1:55491:5432"
+networks:
+  verification:
+    internal: false

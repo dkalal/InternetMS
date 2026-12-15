@@ -71,12 +71,10 @@
                   <p class="pos-product-price font-bold text-slate-950"><span data-pos-card-price>{{ product.pos_price|money_display }}</span> <span class="text-xs font-medium text-slate-500">TZS{% if product.pos_piece_selection %} per {{ product.get_measure_unit_display }}{% endif %}</span></p>
                   <p class="mt-1 text-xs text-slate-500" data-pos-card-price-label>{{ product.pos_price_label }}</p>
                   <p class="mt-1 text-xs font-medium text-brand-700 {% if not product.in_cart %}hidden{% endif %}" data-pos-card-quantity>In cart: <span data-pos-card-count>{{ product.cart_quantity|quantity_display }}</span>{% if product.pos_piece_selection %} {{ product.get_measure_unit_display }}{% endif %}</p>
-                  {% if can_open_box and product.pos_box_rule %}
-                    {% if product.pos_remaining_meters > 0 %}
-                      <p class="mt-2 text-xs text-slate-600">Use the remaining {{ product.pos_remaining_meters|quantity_display }} m from <a href="?q={{ product.pos_box_rule.meter_product.sku|urlencode }}" class="font-semibold text-brand-700 underline">{{ product.pos_box_rule.meter_product.sku }}</a> before opening another box.</p>
-                    {% elif product.available_stock >= 1 %}
-                      <a href="{% url 'inventory:box_opening_confirm' product.pos_box_rule.pk %}?next={{ request.get_full_path|urlencode:'' }}" class="mt-2 inline-block text-xs font-semibold text-brand-700 hover:underline">Open one box</a>
-                    {% endif %}
+                  {% if product.pos_box_rule %}
+                    <p class="mt-2 text-xs text-slate-600">Open rolls: {{ product.pos_roll_total|quantity_display }} m total. Longest continuous piece: {{ product.pos_longest_roll|quantity_display }} m.</p>
+                    {% if can_open_box %}<a href="{% url 'inventory:box_opening_confirm' product.pos_box_rule.pk %}?next={{ request.get_full_path|urlencode:'' }}" class="mt-2 inline-block text-xs font-semibold text-brand-700 hover:underline">Open one box for a continuous length</a>{% endif %}
+                    <p class="text-xs text-slate-600">One continuous piece per product. The smallest sufficient roll supplies the sale. Cut after successful posting.</p>
                   {% endif %}
                   {% if not product.pos_piece_selection %}
                     <div class="mt-2 text-right" data-pos-price-blocked {% if product.pos_ready %}hidden{% endif %}><button class="jims-btn jims-btn-secondary jims-btn-compact" type="button" disabled>Pricing review</button></div>

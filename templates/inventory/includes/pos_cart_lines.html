@@ -16,6 +16,10 @@
             {% endif %}
           </h3>
           <p class="text-[11px] text-slate-500"><span data-pos-price-mode>{{ line.pos_price_label }}</span> · {{ line.selected_unit_snapshot|default:line.product.get_measure_unit_display }}{% if line.discount_amount %} · Discount {{ line.discount_amount|money_display }} TZS{% endif %}</p>
+          {% if line.pos_cable_rule %}
+            {% if line.pos_suggested_roll %}<p class="text-xs text-slate-600">Suggested roll {{ line.pos_suggested_roll.label }} ? {{ line.pos_suggested_roll.remaining_meters }} m available. Rechecked at posting; no reservation. Cut after successful posting.</p>
+            {% else %}<p class="text-xs text-amber-900">No single roll fits {{ line.pos_required_meters|quantity_display }} m.{% if can_open_box %} <a class="underline" href="{% url 'inventory:box_opening_confirm' line.pos_cable_rule.pk %}?requested_meters={{ line.pos_required_meters|floatformat:0 }}&amp;next={{ request.path|urlencode }}">Confirm opening one box</a>{% endif %}</p>{% endif %}
+          {% endif %}
           {% if line.pos_unavailable %}<p class="text-xs font-semibold text-amber-900">Unavailable for sale. Remove this item to continue.</p>{% endif %}
           {% if line.pos_updated_price is not None %}<p class="text-xs font-semibold text-amber-900">Current price is TZS {{ line.pos_updated_price|money_display }} per {{ line.selected_unit_snapshot|default:line.product.get_measure_unit_display }}.</p>{% endif %}
           {% if line.pos_pricing_mode == 'retail' and line.product.allow_wholesale and line.product.wholesale_price %}<p class="text-[11px] text-slate-500">Wholesale from {{ line.product.wholesale_min_quantity|quantity_display }} {{ line.product.measure_unit }}</p>{% endif %}
@@ -30,7 +34,7 @@
                 <input type="hidden" name="product" value="{{ line.product.pk }}">
                 <input type="hidden" name="line_id" value="{{ line.pk }}">
                 <input type="hidden" name="direction" value="set">
-                <input id="pos-quantity-{{ line.pk }}" name="quantity" type="number" min="0.01" step="0.01" max="9999999999.99"
+                <input id="pos-quantity-{{ line.pk }}" name="quantity" type="number" min="{% if line.pos_whole_quantity %}1{% else %}0.01{% endif %}" step="{% if line.pos_whole_quantity %}1{% else %}0.01{% endif %}" max="9999999999.99"
                        inputmode="decimal" enterkeyhint="done" required value="{{ line.quantity|quantity_display|cut:',' }}" data-pos-quantity
                        aria-label="Quantity for {{ line.product.name }}" aria-describedby="pos-quantity-error-{{ line.pk }}"
                        title="Type the quantity and press Enter">

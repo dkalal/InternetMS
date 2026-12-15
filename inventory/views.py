@@ -109,6 +109,30 @@ def _cart_workspace(cart):
     quotes = CartService.quoted_line_prices(
         cart=cart, lines=[line for line in lines if not line.pos_unavailable],
     ) if draft else {}
+    from .models import BoxOpeningRule, CableRoll
+    linked_rules = list(BoxOpeningRule.objects.filter(
+        Q(meter_product_id__in=[line.product_id for line in lines])
+        | Q(box_product_id__in=[line.product_id for line in lines]),
+        tenant_id=cart.tenant_id, organization_id=cart.tenant_id,
+    ))
+    rules = {rule.meter_product_id: rule for rule in linked_rules}
+    whole_product_ids = {pk for rule in linked_rules for pk in (rule.box_product_id, rule.meter_product_id)}
+    roll_choices = {}
+    for roll in CableRoll.objects.filter(tenant_id=cart.tenant_id, organization_id=cart.tenant_id,
+            opening__rule_id__in=[rule.pk for rule in rules.values()], remaining_meters__gt=0
+            ).select_related('opening').order_by('remaining_meters', 'pk'):
+        roll_choices.setdefault(roll.opening.rule_id, []).append(roll)
+    quantities = {}
+    for line in lines:
+        quantities[line.product_id] = quantities.get(line.product_id, Decimal(0)) + line.quantity
+    for line in lines:
+        line.pos_whole_quantity = line.product_id in whole_product_ids
+        rule = rules.get(line.product_id)
+        if rule:
+            line.pos_cable_rule = rule
+            line.pos_required_meters = quantities[line.product_id]
+            line.pos_suggested_roll = next((roll for roll in roll_choices.get(rule.pk, [])
+                if roll.remaining_meters >= quantities[line.product_id]), None)
     prices_need_review = False
     for line in lines:
         unit_price, mode = quotes.get(line.pk, (line.unit_price, ''))
@@ -1495,12 +1519,19 @@ def _pos_catalog(request, cart, lines):
     if category_id.isdigit():
         catalog = catalog.filter(catalog_category_id=category_id)
     catalog = list(catalog[:50])
+    from .models import CableRoll
+    from django.db.models import Max, Sum
+    catalog_rules = [getattr(product, 'box_opening_source', None) or getattr(product, 'box_opening_target', None) for product in catalog]
+    roll_summaries = {row['opening__rule__meter_product_id']: row for row in
+        CableRoll.objects.filter(tenant_id=cart.tenant_id, organization_id=cart.tenant_id,
+            opening__rule__in=[rule.pk for rule in catalog_rules if rule]
+        ).values('opening__rule__meter_product_id').annotate(total=Sum('remaining_meters'), longest=Max('remaining_meters'))}
     quantities = {}
     for line in lines:
         quantities[line.product_id] = quantities.get(line.product_id, Decimal('0')) + (line.base_quantity or line.quantity)
     for product in catalog:
         product.pos_piece_selection = packaging_enabled and product.packaging_enabled
-        rule = getattr(product, 'box_opening_source', None)
+        rule = getattr(product, 'box_opening_source', None) or getattr(product, 'box_opening_target', None)
         if rule and rule.tenant_id == rule.organization_id == cart.tenant_id:
             meter = rule.meter_product
             meter_balance = getattr(meter, 'inventory_balance', None)
@@ -1509,6 +1540,9 @@ def _pos_catalog(request, cart, lines):
             ):
                 product.pos_box_rule = rule
                 product.pos_remaining_meters = meter.available_stock
+                summary = roll_summaries.get(meter.pk, {'longest': 0, 'total': 0})
+                product.pos_longest_roll = summary['longest'] or 0
+                product.pos_roll_total = summary['total'] or 0
         product.cart_quantity = quantities.get(product.pk, Decimal('0'))
         product.in_cart = product.pk in quantities
         product.pos_price, product.pos_pricing_mode = CartService.line_pricing(
