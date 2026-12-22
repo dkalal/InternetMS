@@ -65,7 +65,6 @@ class PurchaseActionBrowserChecks(StaticLiveServerTestCase):
             for action in ('save_continue', 'save_review', 'confirm_receive'):
                 with self.subTest(action=action):
                     page.goto(self.live_server_url + reverse('inventory:purchase_create'))
-                    page.add_style_tag(content='.hidden { display: none !important; }')
                     page.locator('[name=supplier]').select_option(str(self.supplier.pk))
                     page.locator('[name=purchase_date]').fill(date.today().isoformat())
                     row = page.locator('[data-purchase-line]').first

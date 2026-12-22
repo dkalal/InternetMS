@@ -299,3 +299,41 @@ body.jims-purchase-workspace { background: #fff; }
 [data-create-record-panel].purchase-create-products-panel {
   max-width: 96rem;
 }
+
+/* These states must work before (or without) the external utility stylesheet. */
+[data-purchase-workspace] .hidden { display: none; }
+body.jims-purchase-workspace.overflow-hidden { overflow: hidden; }
+:where([data-create-record-dialog], [data-bulk-product-dialog]):where(:not(.hidden)) {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: #02061799;
+}
+:where([data-create-record-dialog], [data-bulk-product-dialog]) > div {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  overflow: hidden;
+  background: white;
+  border-radius: 1rem;
+}
+[data-create-record-panel] { max-width: 72rem; height: min(94dvh, 58rem); }
+[data-bulk-product-dialog] > div { max-width: 42rem; max-height: 85vh; }
+:where([data-create-record-panel], [data-bulk-product-dialog] > div) > div:first-child {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem;
+}
+:where([data-create-record-title], #bulk-product-title) { margin: 0; }
+[data-bulk-product-results] label { display: flex; gap: .75rem; padding: .75rem; }
+[data-bulk-product-results] label span { overflow-wrap: anywhere; }
+[data-bulk-product-results] label span span { display: block; }
+[data-create-record-frame] { flex: 1; min-height: 0; width: 100%; border: 0; }
+[data-bulk-product-results] { overflow-y: auto; }
+.purchase-import :where(h2, h3, p, ol) { margin: 0; }

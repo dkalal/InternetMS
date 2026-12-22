@@ -122,3 +122,15 @@
 .jims-entry-records :is(th, td) + :is(th, td) { border-inline-start: 1px solid #e2e8f0; }
 .jims-entry-records tbody :is(th, td) { border-top: 1px solid #e2e8f0; }
 .jims-entry-records tr > :last-child { text-align: end; }
+
+/* Keep control padding inside grid tracks even without Tailwind Preflight. */
+[data-stock-adjustment] *,
+[data-purchase-workspace] * {
+  box-sizing: border-box;
+}
+:where(body.jims-purchase-workspace, body:has([data-stock-adjustment])) {
+  margin: 0;
+}
+:where(body.jims-purchase-workspace, body:has([data-stock-adjustment])) .jims-workspace {
+  box-sizing: border-box;
+}

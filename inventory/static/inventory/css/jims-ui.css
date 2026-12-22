@@ -632,6 +632,7 @@ body.jims-auth-shell {
     box-shadow: 0 24px 60px rgba(15, 23, 42, 0.24);
   }
 
+  .jims-sidebar.hidden,
   .jims-sidebar[hidden] {
     display: none;
   }
