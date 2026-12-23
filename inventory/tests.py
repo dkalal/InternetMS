@@ -7,7 +7,7 @@ from threading import Barrier, Lock, Thread
 from django.contrib.staticfiles import finders
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
-from django.db import close_old_connections, connection
+from django.db import connections, close_old_connections, connection
 from django.middleware.csrf import get_token
 from django.test import Client, TestCase, TransactionTestCase
 from django.urls import reverse
@@ -783,6 +783,10 @@ class InventoryAcceptanceTests(TestCase):
         line = CartLine.objects.get(cart=cart, product=serialized_product)
         self.assertRedirects(response, reverse('inventory:cart_detail', args=[cart.pk]))
         self.assertTrue(CartSerialSelection.objects.filter(cart_line=line, stock_unit=serial).exists())
+        cart_page = self.client.get(reverse('inventory:cart_detail', args=[cart.pk]))
+        edit_url = reverse('inventory:cart_line_edit', args=[cart.pk, line.pk])
+        self.assertRegex(cart_page.content.decode(), rf'href="{edit_url}"[^>]*>Managed Router</a>')
+        self.assertNotContains(cart_page, 'Edit quantity and serials')
 
     def test_serialized_cart_line_has_explicit_remove_action_and_zero_is_not_delete(self):
         serialized_product = self.make_product('Removable Router', 'SER-REMOVE-001', serialized=True)
@@ -1650,7 +1654,7 @@ class InventoryConcurrencyTests(TransactionTestCase):
                 with mutex:
                     errors.append(exc)
             finally:
-                close_old_connections()
+                connections.close_all()
 
         threads = [Thread(target=pay, args=('concurrent-a',)), Thread(target=pay, args=('concurrent-b',))]
         for thread in threads:

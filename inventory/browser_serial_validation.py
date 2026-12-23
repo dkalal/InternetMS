@@ -32,7 +32,6 @@ class SerialFeedbackBrowserChecks(StaticLiveServerTestCase):
 
     def visit(self, page, url):
         page.goto(self.live_server_url + url)
-        page.add_style_tag(content='.hidden { display: none !important; }')
 
     def select_product(self, page, row):
         row.locator('input[type="search"]').fill(self.product.sku)
@@ -50,7 +49,8 @@ class SerialFeedbackBrowserChecks(StaticLiveServerTestCase):
             serial1.fill('DUP-001\ndup-001')
             expect(serial1).to_have_attribute('aria-invalid', 'true')
             expect(page.locator('form > [data-live-serial-status]')).to_contain_text('DUP-001 is repeated')
-            page.locator('[name=supplier]').select_option(str(self.supplier.pk), force=True)
+            page.locator('#id_supplier-search').fill(self.supplier.company_name)
+            page.get_by_role('option').filter(has_text=self.supplier.company_name).click()
             page.locator('[name=purchase_date]').fill(date.today().isoformat())
             first.locator('[name$="-quantity"]').fill('2')
             page.locator('[data-close-line-details]').click()
@@ -86,7 +86,8 @@ class SerialFeedbackBrowserChecks(StaticLiveServerTestCase):
         with sync_playwright() as playwright:
             browser, page = self.browser(playwright)
             self.visit(page, reverse('inventory:stock_adjust'))
-            page.locator('[name=product]').select_option(str(self.product.pk), force=True)
+            page.locator('#id_product-search').fill(self.product.name)
+            page.get_by_role('option').filter(has_text=self.product.name).click()
             page.locator('[name=direction][value=increase]').check()
             serials = page.locator('[name=serial_numbers]')
             serials.fill('OLD-001')

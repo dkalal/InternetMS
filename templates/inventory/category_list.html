@@ -10,13 +10,13 @@
       <h1 class="mt-1 text-2xl font-bold tracking-tight text-slate-950 sm:text-3xl">Product &amp; service categories</h1>
       <p class="mt-2 max-w-2xl text-sm leading-6 text-slate-600">Create a consistent, high-value catalog structure for faster search, purchasing, stock work, and reporting.</p>
     </div>
-    {% if INVENTORY_CAN_MANAGE_CATEGORIES %}<a class="jims-btn jims-btn-primary" href="{% url 'inventory:category_create' %}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" class="h-4 w-4" aria-hidden="true"><path stroke-linecap="round" stroke-width="2" d="M12 5v14m-7-7h14"/></svg>Add category</a>{% endif %}
+    {% if INVENTORY_CAN_MANAGE_CATEGORIES %}<a class="jims-btn jims-btn-primary" href="{% url 'inventory:category_create' %}">{% include "components/icons/plus.html" with icon_class="h-4 w-4" only %}Add category</a>{% endif %}
   </header>
 
   <div class="jims-category-toolbar">
     <form method="get" class="jims-category-search" role="search">
       <label class="sr-only" for="category-search">Search categories</label>
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" class="h-5 w-5" aria-hidden="true"><circle cx="11" cy="11" r="6.5" stroke-width="1.9"/><path d="m16 16 4 4" stroke-linecap="round" stroke-width="1.9"/></svg>
+      {% include "components/icons/search.html" with icon_class="h-5 w-5" only %}
       <input id="category-search" name="q" value="{{ query }}" placeholder="Search categories by name or description">
       {% if query %}<a href="{% url 'inventory:category_list' %}" class="jims-btn jims-btn-quiet jims-btn-compact">Clear</a>{% endif %}
     </form>
@@ -34,7 +34,7 @@
               {% include "components/status_badge.html" with value=category.is_active|yesno:"active,inactive" label=category.is_active|yesno:"Active,Inactive" %}
             </div>
             <p class="jims-category-description">{{ category.description|default:"No description yet. Add one to guide consistent cataloging." }}</p>
-            <footer class="jims-category-card-footer"><span>{{ category.product_count }} item{{ category.product_count|pluralize }}</span>{% if INVENTORY_CAN_MANAGE_CATEGORIES %}<a href="{% url 'inventory:category_edit' category.pk %}" class="jims-category-edit"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" class="h-4 w-4" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="m14.7 5.3 4 4M5 19l3.4-.7L19.3 7.4a1.4 1.4 0 0 0 0-2l-.7-.7a1.4 1.4 0 0 0-2 0L5.7 15.6 5 19Z"/></svg><span class="sr-only">Edit {{ category.name }}</span></a>{% endif %}</footer>
+            <footer class="jims-category-card-footer"><span>{{ category.product_count }} item{{ category.product_count|pluralize }}</span>{% if INVENTORY_CAN_MANAGE_CATEGORIES %}<a href="{% url 'inventory:category_edit' category.pk %}" class="jims-category-edit">{% include "components/icons/pencil.html" with icon_class="h-4 w-4" only %}<span class="sr-only">Edit {{ category.name }}</span></a>{% endif %}</footer>
           </article>
         {% endfor %}
       </div>

@@ -1,0 +1,12 @@
+{
+  "name": "jims-styles",
+  "private": true,
+  "scripts": {
+    "css:build": "tailwindcss -c frontend/tailwind.config.cjs -i frontend/input.css -o inventory/static/inventory/css/jims-tailwind.css --minify",
+    "css:watch": "npm run css:build -- --watch",
+    "css:check": "node frontend/check.cjs"
+  },
+  "devDependencies": {
+    "tailwindcss": "3.4.17"
+  }
+}

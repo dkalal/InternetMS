@@ -26,12 +26,7 @@
             <a href="{% url 'product-list' %}" class="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50">
                 Back
             </a>
-            {% if can_open_box and product.is_active and product.box_opening_source %}
-              <a href="{% url 'inventory:box_opening_confirm' product.box_opening_source.pk %}" class="jims-btn jims-btn-secondary">Open one box</a>
-            {% endif %}
             {% if product.item_type == "physical" %}<a href="{% url 'inventory:movement_list' %}?product={{ product.pk }}" class="jims-btn jims-btn-secondary">Movement history</a>{% endif %}
-            {% if INVENTORY_CAN_MANAGE_PRODUCTS and INVENTORY_CAN_VIEW_COSTS and product.item_type == 'physical' and product.track_stock and not product.is_serialized %}<a href="{% url 'product-packaging' product.pk %}" class="jims-btn jims-btn-secondary">Optional packaging</a>{% endif %}
-            {% if INVENTORY_CAN_MANAGE_PRODUCTS and has_unit_history %}<a href="{% url 'product-unit-successor' product.id %}" class="jims-btn jims-btn-secondary">Sell in a new unit</a>{% endif %}
             {% if INVENTORY_CAN_MANAGE_PRODUCTS %}<a href="{% url 'product-update' product.id %}" class="jims-btn jims-btn-primary">
                 Edit
             </a>
@@ -40,6 +35,28 @@
             </a>{% endif %}
         </div>
     </div>
+
+    {% if box_opening_rule or can_configure_box %}
+      <section class="jims-panel flex flex-wrap items-center justify-between gap-3 p-4" aria-labelledby="product-box-opening-title">
+        <div class="min-w-0">
+          <h2 id="product-box-opening-title" class="font-semibold text-slate-900">Box opening</h2>
+          {% if box_opening_rule %}
+            <p class="mt-1 break-words text-sm text-slate-600">1 box ({{ box_opening_rule.box_product.sku }}) adds {{ box_opening_rule.meters_per_box|quantity_display }} m to {{ box_opening_rule.meter_product.sku }}.</p>
+          {% else %}
+            <p class="mt-1 text-sm text-slate-600">Link this sealed-box SKU to an empty meter SKU to start opening boxes.</p>
+          {% endif %}
+        </div>
+        {% if box_opening_rule %}
+          {% if box_opening_rule.box_product.is_active and box_opening_rule.meter_product.is_active %}
+            <a href="{% url 'inventory:box_opening_confirm' box_opening_rule.pk %}" class="jims-btn jims-btn-secondary">{% include 'components/icons/package-open.html' with icon_class='h-4 w-4' only %} Open one box</a>
+          {% else %}
+            <p class="text-sm text-slate-600">Both SKUs must be active to open a box.</p>
+          {% endif %}
+        {% else %}
+          <a href="{% url 'inventory:box_opening_configure' product.pk %}" class="jims-btn jims-btn-secondary">Link a meter SKU</a>
+        {% endif %}
+      </section>
+    {% endif %}
 
     <section class="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div class="grid md:grid-cols-[18rem_minmax(0,1fr)]">

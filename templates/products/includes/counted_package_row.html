@@ -1,0 +1,21 @@
+<fieldset class="min-w-0 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-3" data-counted-row>
+  <legend class="px-1 text-sm font-semibold text-slate-900">Pack or loose piece</legend>
+  {% include 'products/includes/packaging_form_errors.html' with form=row only %}
+  <div class="grid items-end gap-3 sm:grid-cols-2" data-counted-fields>
+    {% include 'components/form_field.html' with field=row.packaging only %}
+    {% include 'components/form_field.html' with field=row.quantity only %}
+  </div>
+  <label for="{{ row.sealed.id_for_label }}" class="flex min-h-8 items-center gap-2 text-sm font-medium text-slate-700">
+    {{ row.sealed }} Pack is sealed
+  </label>
+  <details {% if track_expiry or row.supplier_identifier.value or row.expiry_date.value or row.supplier_identifier.errors or row.expiry_date.errors %}open{% endif %}>
+    <summary class="min-h-9 cursor-pointer py-2 text-sm font-semibold text-brand-700">Supplier details and expiry date</summary>
+    <div class="mt-2 grid gap-3 sm:grid-cols-2">
+      {% include 'components/form_field.html' with field=row.supplier_identifier only %}
+      {% include 'components/form_field.html' with field=row.expiry_date only %}
+    </div>
+  </details>
+  <label for="{{ row.DELETE.id_for_label }}" class="flex min-h-8 items-center gap-2 text-sm text-slate-700">
+    {{ row.DELETE }} Remove this row
+  </label>
+</fieldset>

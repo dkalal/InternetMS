@@ -1,0 +1,136 @@
+/* Match the catalog creation spreadsheet without changing formset behavior. */
+.jims-entry-workspace { min-width: 0; max-width: 100%; }
+.jims-entry-scroll { max-width: 100%; overflow: auto; border: 1px solid #ddd6fe; border-radius: 8px; }
+.jims-entry-table { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.jims-entry-table th, .jims-entry-table td { padding: 5px; vertical-align: top; background: white; border-right: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; }
+.jims-entry-table thead th { padding: 10px 8px; text-align: left; background: #f5f3ff; font-weight: 700; }
+.jims-entry-table td { min-width: 150px; }
+.jims-entry-table td:nth-child(2) { min-width: 250px; }
+.jims-entry-table td label { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.jims-entry-table input:not([type=checkbox]), .jims-entry-table select,
+.jims-entry-workspace .jims-billing-entry-table input:not([type=hidden]):not([type=checkbox]),
+.jims-entry-workspace .jims-billing-entry-table select,
+.jims-entry-workspace .jims-billing-entry-table textarea { min-height: 36px; width: 100%; font-size: 13px; padding: 6px; border: 1px solid #cbd5e1; border-radius: 5px; background: white; }
+.jims-entry-workspace :is(input, select, textarea, button, summary, a):focus-visible { outline: 2px solid #6d28d9; outline-offset: 1px; }
+.jims-entry-details { margin-top: 12px; border: 1px solid #ddd6fe; border-radius: 8px; background: #f5f3ff; }
+.jims-entry-details > summary { cursor: pointer; padding: 12px 16px; color: #5b21b6; font-weight: 600; }
+.jims-entry-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 12px; padding: 16px 0; }
+.jims-entry-workspace .purchase-grid, .jims-billing-entry-table { border: 1px solid #ddd6fe; border-radius: 8px; background: white; }
+.jims-entry-workspace .purchase-grid-heading, .jims-entry-workspace .jims-line-item-header { background: #f5f3ff; color: #334155; font-size: 13px; text-transform: none; letter-spacing: normal; font-weight: 700; }
+.jims-entry-workspace .purchase-grid-heading > span { border-right: 1px solid #e2e8f0; }
+.jims-entry-workspace .purchase-cell { border-right: 1px solid #e2e8f0; padding: 5px; }
+.jims-entry-workspace .purchase-grid-row { min-height: 48px; align-items: stretch; }
+.jims-entry-workspace .purchase-cell-number, .jims-entry-workspace .purchase-cell-amount { display: flex; align-items: center; }
+.jims-entry-workspace .purchase-cell-amount { justify-content: flex-end; }
+.jims-entry-workspace .purchase-line-details { border-radius: 5px; background: #f5f3ff; color: #5b21b6; min-height: 36px; }
+.jims-entry-workspace .js-line-item { padding: 0; }
+.jims-entry-workspace .js-line-item > .jims-line-item-grid { gap: 0; }
+.jims-entry-workspace .js-line-item > .jims-line-item-grid > * { padding: 5px; border-right: 1px solid #e2e8f0; }
+.jims-entry-workspace .js-line-details { margin: 8px; background: #f5f3ff; }
+.jims-billing-entry-table {
+  container: billing-entry / inline-size;
+  min-width: 0;
+}
+.jims-entry-workspace .jims-line-item-header { padding: 0; gap: 0; }
+.jims-entry-workspace .jims-line-item-header > *,
+.jims-entry-workspace .js-line-item > .jims-line-item-grid > * { min-width: 0; }
+.jims-entry-workspace .jims-line-item-header > * { padding: 10px 5px; border-right: 1px solid #e2e8f0; }
+.jims-entry-workspace .jims-line-item-grid > :last-child { border-right: 0; }
+.jims-entry-workspace .js-add-below { min-width: 0; min-height: 36px; }
+.jims-entry-workspace .jims-line-item-grid :is(.js-toggle-line-details, .js-remove-item) { min-height: 36px; padding-inline: 6px; }
+.jims-entry-workspace .js-line-total { overflow-wrap: anywhere; white-space: normal; }
+@container billing-entry (min-width: 760px) {
+  .jims-entry-workspace .jims-line-item-grid {
+    grid-template-columns: 42px minmax(220px, 1fr) 62px 72px 94px 100px 90px 76px;
+  }
+  .jims-entry-workspace .jims-line-item-header { display: grid; }
+  .jims-entry-workspace .jims-line-item-grid > * { grid-column: auto; }
+  .jims-entry-workspace .jims-line-item-grid [data-entry-caption] {
+    position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap;
+  }
+}
+@container billing-entry (width < 760px) {
+  .jims-entry-workspace .jims-line-item-header { display: none; }
+  .jims-entry-workspace .js-line-item > .jims-line-item-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .jims-entry-workspace .js-line-item > .jims-line-item-grid > * { grid-column: span 2; border-right: 0; }
+  .jims-entry-workspace .js-line-item > .jims-line-item-grid > :first-child { grid-column: span 1; justify-self: start; min-width: 36px; }
+  .jims-entry-workspace .js-line-item > .jims-line-item-grid > :nth-child(2) { grid-column: span 3; }
+  .jims-entry-workspace .jims-line-item-main { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .jims-entry-workspace .jims-line-item-grid [data-entry-caption] {
+    position: static; width: auto; height: auto; margin: 0 0 4px; overflow: visible; clip: auto; white-space: normal;
+  }
+  .jims-entry-workspace .jims-line-item-grid .js-line-total { text-align: start; }
+}
+
+@media (max-width: 640px) {
+  .jims-entry-table thead { display: none; }
+  .jims-entry-table, .jims-entry-table tbody { display: block; }
+  .jims-entry-table tr { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .jims-entry-table tr > * { min-width: 0 !important; }
+  .jims-entry-table td::before { content: attr(data-label); display: block; font-weight: 600; margin-bottom: 4px; }
+  .jims-entry-table tr > :first-child, .jims-entry-table tr > :nth-child(2) { grid-column: 1 / -1; }
+  .jims-entry-table input { min-width: 0; }
+}
+
+/* Labels form the header band for single-record forms and reflow with their controls. */
+.jims-entry-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  align-items: stretch;
+  gap: 1px;
+  min-width: 0;
+  border: 1px solid #ddd6fe;
+  border-radius: 8px;
+  background: #e2e8f0;
+}
+.jims-entry-fields:not(:has(> *)) { display: none; }
+.jims-entry-fields > * {
+  min-width: 0;
+  padding: 5px;
+  background: white;
+  border-radius: 5px;
+  overflow-wrap: anywhere;
+}
+.jims-entry-fields > .jims-entry-field-wide { grid-column: 1 / -1; }
+.jims-entry-fields > * > label.block,
+.jims-entry-fields > * > div > label.block,
+.jims-entry-fields .jims-entry-field-heading {
+  display: block;
+  margin: -5px -5px 4px;
+  padding: 6px 5px;
+  border-radius: 5px 5px 0 0;
+  background: #f5f3ff;
+  color: #334155;
+  font-size: 13px;
+  font-weight: 700;
+}
+.jims-entry-fields :is(input:not([type=checkbox]):not([type=radio]):not([type=hidden]), select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 36px;
+  padding-block: 5px;
+  font-size: 13px;
+  border-radius: 5px;
+}
+.jims-entry-fields textarea { vertical-align: top; }
+
+.jims-entry-fields + [data-custom-fields-empty] { margin-top: 4px; }
+
+.jims-entry-records { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 13px; }
+.jims-entry-records :is(th, td) { padding: 6px 8px; text-align: start; overflow-wrap: anywhere; }
+.jims-entry-records thead th { padding-block: 8px; background: #f5f3ff; }
+.jims-entry-records :is(th, td) + :is(th, td) { border-inline-start: 1px solid #e2e8f0; }
+.jims-entry-records tbody :is(th, td) { border-top: 1px solid #e2e8f0; }
+.jims-entry-records tr > :last-child { text-align: end; }
+
+/* Keep control padding inside grid tracks even without Tailwind Preflight. */
+[data-stock-adjustment] *,
+[data-purchase-workspace] * {
+  box-sizing: border-box;
+}
+:where(body.jims-purchase-workspace, body:has([data-stock-adjustment])) {
+  margin: 0;
+}
+:where(body.jims-purchase-workspace, body:has([data-stock-adjustment])) .jims-workspace {
+  box-sizing: border-box;
+}

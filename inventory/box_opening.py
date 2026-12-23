@@ -1,4 +1,4 @@
-"""Open one physical box into one empty meter SKU."""
+"""Open one physical box into a separately traceable continuous roll."""
 from decimal import Decimal
 from uuid import UUID
 
@@ -38,14 +38,18 @@ def _locked_pair(organization, box_id, meter_id):
     return products[box_id], products[meter_id]
 
 
+def validate_box_opening_product(organization, product):
+    if (not product.is_active or product.item_type != Product.ItemType.PHYSICAL
+            or not product.track_stock or product.is_serialized or product.track_expiry
+            or product.packaging_enabled or not product.sku):
+        raise InventoryError('Use active quantity-tracked SKUs without serial, expiry, or multi-unit packaging tracking.')
+    if not product.sales_unit_id or not product.sales_unit.is_active or product.sales_unit.tenant_id != organization.pk:
+        raise InventoryError('Both products need an active inventory unit from this business.')
+
+
 def _validate_pair(organization, box, meter):
     for product in (box, meter):
-        if (not product.is_active or product.item_type != Product.ItemType.PHYSICAL
-                or not product.track_stock or product.is_serialized or product.track_expiry
-                or product.packaging_enabled or not product.sku):
-            raise InventoryError('Use active quantity-tracked SKUs without serial, expiry, or multi-unit packaging tracking.')
-        if not product.sales_unit_id or not product.sales_unit.is_active or product.sales_unit.tenant_id != organization.pk:
-            raise InventoryError('Both products need an active inventory unit from this business.')
+        validate_box_opening_product(organization, product)
     if box.sales_unit_id == meter.sales_unit_id:
         raise InventoryError('The box SKU and meter SKU must have different inventory units.')
 
@@ -83,6 +87,10 @@ def configure_box_opening(*, organization, actor, box_id, meter_id, meters_per_b
     _verified_quantity(organization, box)
     if _verified_quantity(organization, meter):
         raise InventoryError('The meter SKU must start with zero stock.')
+    return _create_rule(organization=organization, actor=actor, box=box, meter=meter, meters_per_box=meters_per_box)
+
+
+def _create_rule(*, organization, actor, box, meter, meters_per_box):
     rule = BoxOpeningRule.objects.create(
         tenant=organization, organization=organization, box_product=box, meter_product=meter,
         meters_per_box=meters_per_box,
@@ -93,7 +101,7 @@ def configure_box_opening(*, organization, actor, box_id, meter_id, meters_per_b
 
 
 @transaction.atomic
-def open_box(*, organization, actor, rule_id, request_key, previous_opening_id, support_session=None):
+def open_box(*, organization, actor, rule_id, request_key, previous_opening_id, support_session=None, requested_meters=None):
     authorize_opening(organization=organization, actor=actor, support_session=support_session)
     try:
         request_key = UUID(str(request_key))
@@ -106,23 +114,33 @@ def open_box(*, organization, actor, rule_id, request_key, previous_opening_id, 
     box, meter = _locked_pair(organization, rule.box_product_id, rule.meter_product_id)
     prior = BoxOpening.objects.unscoped().filter(tenant=organization, request_key=request_key).first()
     if prior is not None:
-        if prior.rule_id != rule.pk or prior.created_by_id != actor.pk:
+        if prior.rule_id != rule.pk or prior.created_by_id != actor.pk or prior.requested_meters != requested_meters:
             raise InventoryError('Reload the confirmation and try again.')
         return prior, False
+    if requested_meters is not None and (type(requested_meters) is not int or not 1 <= requested_meters <= rule.meters_per_box):
+        raise InventoryError('Enter a whole continuous length within one box capacity.')
     _validate_pair(organization, box, meter)
     if latest_opening_id(rule) != previous_opening_id:
         raise InventoryError('Another opening was recorded. Review the current stock before trying again.')
-    if _verified_quantity(organization, meter):
-        raise InventoryError('Use the remaining meters before opening another box.')
-    if _verified_quantity(organization, box) < 1:
-        raise InventoryError('No sealed box is available to open.')
-
     balances = {}
     for product in sorted((box, meter), key=lambda item: item.pk):
         _, balances[product.pk] = InventoryService._locked_product_and_balance(
             organization=organization, product_id=product.pk,
         )
     box_balance, meter_balance = balances[box.pk], balances[meter.pk]
+    from .cable_rolls import verified_rolls
+    meter_quantity = _verified_quantity(organization, meter)
+    rolls = verified_rolls(organization=organization, product=meter, quantity=meter_quantity)
+    if meter_quantity:
+        if requested_meters is None:
+            raise InventoryError('Use the remaining meters or confirm the required continuous length before opening another box.')
+        if type(requested_meters) is not int or not 1 <= requested_meters <= rule.meters_per_box:
+            raise InventoryError('Enter a whole continuous length within one box capacity.')
+        if any(roll.remaining_meters >= requested_meters for roll in rolls):
+            raise InventoryError('An existing roll can supply this continuous length. Use that roll first.')
+    if _verified_quantity(organization, box) < 1:
+        raise InventoryError('No sealed box is available to open.')
+
     if not box_balance.average_cost.is_finite() or box_balance.average_cost < 0:
         raise InventoryError('Ask a manager to reconcile the box inventory valuation.')
     meters = rule.meters_per_box
@@ -132,18 +150,23 @@ def open_box(*, organization, actor, rule_id, request_key, previous_opening_id, 
         with transaction.atomic():
             opening = BoxOpening.objects.create(
                 tenant=organization, organization=organization, rule=rule, request_key=request_key,
-                meters=meters, transferred_cost=transferred_cost, created_by=actor,
+                meters=meters, transferred_cost=transferred_cost, created_by=actor, requested_meters=requested_meters,
             )
     except IntegrityError as exc:
         if BoxOpening.objects.unscoped().filter(tenant=organization, request_key=request_key).exists():
             raise InventoryError('Reload the confirmation and try again.') from exc
         raise
+    from .models import CableRoll
+    CableRoll.objects.create(tenant=organization, organization=organization, opening=opening,
+                             remaining_meters=meters, remaining_cost=transferred_cost)
+    combined_cost = sum((roll.remaining_cost for roll in rolls), Decimal(0)) + transferred_cost
+    combined_meter_cost = cost(combined_cost / (meter_quantity + meters))
     for product, balance, delta, movement_type, unit_cost in (
         (box, box_balance, -1, StockMovement.MovementType.BOX_OPEN_OUT, transferred_cost),
         (meter, meter_balance, meters, StockMovement.MovementType.BOX_OPEN_IN, meter_cost),
     ):
         balance.quantity += delta
-        balance.average_cost = unit_cost
+        balance.average_cost = combined_meter_cost if product.pk == meter.pk else unit_cost
         balance.save(update_fields=['quantity', 'average_cost', 'updated_at'])
         InventoryService._sync_legacy_stock(product, balance)
         StockMovement.objects.create(
@@ -152,13 +175,13 @@ def open_box(*, organization, actor, rule_id, request_key, previous_opening_id, 
             created_by=actor,
         )
     audit(organization=organization, actor=actor, action='inventory.box_opening.posted', obj=opening,
-          old_value={'boxes': int(box_balance.quantity) + 1, 'meters': 0},
+          old_value={'boxes': int(box_balance.quantity) + 1, 'meters': int(meter_quantity)},
           new_value={'box_sku': box.sku, 'meter_sku': meter.sku,
-                     'boxes': int(box_balance.quantity), 'meters': meters})
+                     'boxes': int(box_balance.quantity), 'meters': int(meter_quantity) + meters})
     return opening, True
 
 
 def latest_opening_id(rule):
     return BoxOpening.objects.unscoped().filter(
-        tenant_id=rule.tenant_id, rule=rule,
+        tenant_id=rule.tenant_id, organization_id=rule.tenant_id, rule=rule,
     ).order_by('-pk').values_list('pk', flat=True).first()

@@ -223,6 +223,7 @@
                   {% else %}
                     <span class="whitespace-pre-wrap break-words">{{ item.description }}</span>
                   {% endif %}
+{% if item.cable_pieces %}<div class="text-sm">{{ item.cable_piece_display }}</div>{% endif %}
                   {% if item.description %}
                     {% if item.package or item.product %}
                       <div class="mt-1 text-xs text-slate-500 whitespace-pre-wrap break-words">{{ item.description }}</div>

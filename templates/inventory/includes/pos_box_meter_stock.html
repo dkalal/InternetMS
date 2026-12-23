@@ -1,0 +1,10 @@
+{% load number_display %}
+<dl class="mt-2 space-y-1 text-xs text-slate-600">
+  <div class="flex flex-wrap gap-x-1"><dt>Box zilizofungwa:</dt><dd><strong class="tabular-nums">{{ product.pos_sealed_boxes|quantity_display }}</strong></dd></div>
+  <div class="flex flex-wrap gap-x-1"><dt>Mita zilizopo:</dt><dd><strong class="tabular-nums">{{ product.pos_open_meters|quantity_display }} m</strong></dd></div>
+  <div class="flex flex-wrap gap-x-1"><dt>Kipande kirefu:</dt><dd><strong class="tabular-nums">{{ product.pos_longest_roll|quantity_display }} m</strong></dd></div>
+</dl>
+{% if product.pos_roll_total != product.pos_open_meters %}<p class="mt-1 text-xs text-amber-900">Salio linahitaji kuhakikiwa.</p>{% endif %}
+{% if can_open_box and product.pos_sealed_boxes > 0 and product.pos_longest_roll < product.pos_box_rule.meters_per_box %}
+  <a href="{% url 'inventory:box_opening_confirm' product.pos_box_rule.pk %}?next={{ request.get_full_path|urlencode:'' }}" class="jims-btn jims-btn-secondary jims-btn-compact mt-2">Fungua box</a>
+{% endif %}

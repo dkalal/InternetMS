@@ -442,9 +442,8 @@ class BillingServiceTests(TestCase):
             Decimal("110000.00"),
         )
 
-    def test_subscription_renewal_adds_vat_for_vrn_customer(self):
-        self.customer_org1.vrn_number = "VRN-123"
-        self.customer_org1.save(update_fields=["vrn_number"])
+    def test_subscription_renewal_adds_vat_when_issuer_has_vrn(self):
+        OrganizationBranding.objects.create(organization=self.org1, vrn_number="SELLER-VRN")
         subscription = SubscriptionBillingService.get_or_create_subscription(
             organization=self.org1,
             customer=self.customer_org1,
@@ -465,6 +464,8 @@ class BillingServiceTests(TestCase):
         self.assertEqual(period.invoice.total, Decimal("59000.00"))
 
     def test_reissue_subscription_invoice_recalculates_tax_and_moves_period_link(self):
+        self.customer_org1.vrn_number = "BUYER-VRN"
+        self.customer_org1.save(update_fields=["vrn_number"])
         subscription = SubscriptionBillingService.get_or_create_subscription(
             organization=self.org1,
             customer=self.customer_org1,
@@ -511,9 +512,12 @@ class BillingServiceTests(TestCase):
         original_invoice.refresh_from_db()
 
         self.assertEqual(original_invoice.status, BillingDocument.Status.SUPERSEDED)
+        self.assertEqual(original_invoice.tax_amount, Decimal("9000.00"))
+        self.assertEqual(original_invoice.total, Decimal("59000.00"))
         self.assertEqual(reissued.status, BillingDocument.Status.DRAFT)
         self.assertEqual(reissued.tax_rate, Decimal("0.00"))
         self.assertEqual(reissued.tax_amount, Decimal("0.00"))
+        self.assertEqual(reissued.total, Decimal("50000.00"))
         self.assertEqual(period.invoice_id, reissued.id)
 
     def test_void_subscription_invoice_cancels_invoice_and_period_with_audit_reason(self):
@@ -2626,6 +2630,130 @@ class BillingDocumentEditorViewTests(TestCase):
         self.assertEqual(revised.version_number, quotation.version_number + 1)
         self.assertEqual(revised.subtotal, Decimal("500.00"))
         self.assertEqual(revised.items.get().description, "Revised quote")
+
+    def test_first_subscription_invoice_and_payment_use_agreed_fee_without_issuer_vrn(self):
+        self.customer.vrn_number = "BUYER-VRN"
+        self.customer.save(update_fields=["vrn_number"])
+        OrganizationBranding.objects.create(organization=self.org, vrn_number="")
+        OrganizationBranding.objects.create(organization=self.other_org, vrn_number="OTHER-SELLER-VRN")
+        package = Package.objects.create(
+            organization=self.org, name="First Bill Fiber", package_type="indoor",
+            speed="10 Mbps", monthly_fee=Decimal("50000.00"), setup_fee=Decimal("0.00"),
+        )
+        subscription = SubscriptionBillingService.get_or_create_subscription(
+            organization=self.org, customer=self.customer, package=package, start_date=date(2026, 10, 1),
+        )
+        url = reverse("billing:renew_subscription", args=[subscription.pk])
+        preview = self.client.get(url)
+        response = self.client.post(url, {
+            "subscription": subscription.pk,
+            "period_start": "2026-10-01",
+            "months": 1,
+            "issue_invoice": "on",
+            "tax_rate": "18.00",
+        })
+        period = SubscriptionPeriod.objects.get(organization=self.org, subscription=subscription)
+        invoice = period.invoice
+        self.assertRedirects(response, reverse("billing:document_detail", args=["invoice", invoice.pk]))
+        self.assertEqual(invoice.tax_rate, Decimal("0.00"))
+        self.assertEqual(invoice.tax_amount, Decimal("0.00"))
+        self.assertEqual(invoice.total, Decimal("50000.00"))
+        self.assertContains(preview, "0% VAT added")
+
+        receipt_response = self.client.post(reverse("billing:create_receipt_from_invoice", args=[invoice.pk]), {
+            "amount_paid": "50000.00",
+            "payment_date": "2026-10-02",
+            "payment_method": "cash",
+            "subscription_description": invoice.items.get().description,
+        })
+        period.refresh_from_db()
+        subscription.refresh_from_db()
+        invoice.refresh_from_db()
+        self.assertEqual(receipt_response.status_code, 302)
+        self.assertEqual(invoice.status, BillingDocument.Status.PAID)
+        self.assertEqual(period.receipt.total, Decimal("50000.00"))
+        self.assertEqual(period.status, SubscriptionPeriod.Status.PAID)
+        self.assertEqual(subscription.paid_through_date, date(2026, 10, 31))
+
+    def test_subscription_receipt_can_customize_description_without_editing_invoice(self):
+        package = Package.objects.create(
+            organization=self.org, name="Receipt Fiber", package_type="indoor",
+            speed="10 Mbps", monthly_fee=Decimal("50000.00"), setup_fee=Decimal("0.00"),
+            description="Monthly internet package", is_active=True,
+        )
+        subscription = SubscriptionBillingService.get_or_create_subscription(
+            organization=self.org,
+            customer=self.customer,
+            package=package,
+            start_date=date(2026, 10, 1),
+        )
+        period = SubscriptionBillingService.renew(
+            organization=self.org,
+            created_by=self.user,
+            subscription_id=subscription.pk,
+            period_start=date(2026, 10, 1),
+            months=1,
+        )
+        invoice_line = period.invoice.items.get(package=package)
+        original_description = invoice_line.description
+        url = reverse("billing:create_receipt_from_invoice", args=[period.invoice_id])
+
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["form"]["subscription_description"].value(), original_description)
+        self.assertContains(response, "Edit the service dates or description for this receipt only")
+
+        updated_description = "10 Mbps subscription - service period: 01 Oct 2026 - 31 Oct 2026 (customer requested extension)"
+        response = self.client.post(url, {
+            "amount_paid": str(period.invoice.total),
+            "payment_date": "2026-10-02",
+            "payment_method": "cash",
+            "payment_reference": "SUB-RECEIPT-DESC-1",
+            "notes": "",
+            "subscription_description": updated_description,
+        })
+        self.assertEqual(response.status_code, 302)
+        receipt = BillingDocument.objects.get(
+            organization=self.org,
+            document_type=BillingDocument.DocumentType.RECEIPT,
+            invoice=period.invoice,
+        )
+        self.assertEqual(receipt.items.get().description, updated_description)
+        invoice_line.refresh_from_db()
+        self.assertEqual(invoice_line.description, original_description)
+
+        print_response = self.client.get(reverse("billing:receipt_print", args=[receipt.pk]))
+        self.assertEqual(print_response.status_code, 200)
+        self.assertContains(print_response, updated_description)
+
+    def test_non_subscription_receipt_does_not_accept_subscription_description(self):
+        invoice = BillingService.create_document(
+            organization=self.org, created_by=self.user,
+            document_type=BillingDocument.DocumentType.INVOICE,
+            customer_id=self.customer.pk, status=BillingDocument.Status.ISSUED,
+            tax_rate=Decimal("0.00"),
+            items=[LineItemInput(description="One-time installation", unit_price=Decimal("1000.00"))],
+        )
+        url = reverse("billing:create_receipt_from_invoice", args=[invoice.pk])
+        response = self.client.get(url)
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("subscription_description", response.context["form"].fields)
+        with self.assertRaises(BillingServiceError):
+            BillingService.create_receipt_from_invoice(
+                organization=self.org, created_by=self.user, invoice_id=invoice.pk,
+                amount_paid=invoice.total, payment_method="cash",
+                subscription_description="Tampered package description",
+            )
+        self.assertFalse(BillingDocument.objects.filter(invoice=invoice, document_type=BillingDocument.DocumentType.RECEIPT).exists())
+
+        response = self.client.post(url, {
+            "amount_paid": str(invoice.total), "payment_date": "2026-10-02",
+            "payment_method": "cash", "payment_reference": "NON-SUB-RECEIPT-1",
+            "subscription_description": "Tampered package description",
+        })
+        self.assertEqual(response.status_code, 302)
+        receipt = BillingDocument.objects.get(invoice=invoice, document_type=BillingDocument.DocumentType.RECEIPT)
+        self.assertEqual(receipt.items.get().description, f"Payment for invoice {invoice.number}")
 
 
 class BillingListViewTests(TestCase):

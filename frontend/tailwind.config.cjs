@@ -1,5 +1,15 @@
-window.tailwind = window.tailwind || {};
-window.tailwind.config = {
+// Resolve source paths from the repository root (npm scripts run there).
+const apps = '{audit,billing,custom_fields,customers,integrations,internetservices,inventory,main_app,messaging,products,services,users,work_reports}';
+
+module.exports = {
+  content: [
+    './templates/**/*.html',
+    `./${apps}/templates/**/*.html`,
+    `./${apps}/static/**/*.js`,
+    `./${apps}/**/*.py`,
+    '!./*/{migrations,tests}/**',
+    '!./*/{test*,browser_*}.py',
+  ],
   theme: {
     extend: {
       colors: {

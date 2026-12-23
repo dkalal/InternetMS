@@ -1,8 +1,9 @@
 from concurrent.futures import ThreadPoolExecutor
+from decimal import Decimal
 from threading import Barrier
 from unittest.mock import patch
 
-from django.db import close_old_connections
+from django.db import connections, close_old_connections
 from django.http import QueryDict
 from django.test import Client, TestCase, TransactionTestCase, skipUnlessDBFeature
 from django.urls import reverse
@@ -63,6 +64,26 @@ class WorkspaceTests(fixtures.CartFixture, TestCase):
         self.assertEqual(Cart.objects.count(), 1)
         self.assertEqual(AuditLog.objects.filter(action='inventory.cart.materialized').count(), 1)
         self.assertEqual(cart.created_by, self.admin)
+        self.assertFalse(StockMovement.objects.exists())
+
+    def test_set_quantity_replaces_quantity_and_refreshes_cart_total(self):
+        self.add(self.open_workspace())
+        cart = Cart.objects.get()
+        line = cart.lines.get()
+        url = reverse('inventory:cart_line_adjust', args=[cart.pk])
+        payload = {'product': self.product.pk, 'line_id': line.pk, 'direction': 'set'}
+        headers = {'HTTP_X_REQUESTED_WITH': 'XMLHttpRequest', 'HTTP_ACCEPT': 'application/json'}
+        for quantity, total in (('8', '160.00'), ('3', '60.00'), ('3', '60.00')):
+            response = self.client.post(url, {**payload, 'quantity': quantity}, **headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()['grand_total'], total)
+            line.refresh_from_db()
+            self.assertEqual(line.quantity, Decimal(quantity))
+        for quantity in ('', '0', '-2', 'NaN', '1.001'):
+            response = self.client.post(url, {**payload, 'quantity': quantity}, **headers)
+            self.assertEqual(response.status_code, 422)
+        line.refresh_from_db()
+        self.assertEqual(line.quantity, Decimal('3'))
         self.assertFalse(StockMovement.objects.exists())
 
     def test_distinct_workspaces_do_not_merge_customers_or_items(self):
@@ -203,7 +224,8 @@ class WorkspaceTests(fixtures.CartFixture, TestCase):
         cart = self.cart(owner=self.sales)
         self.line(cart)
         CartService.checkout(organization=self.org, cart_id=cart.pk, actor=self.admin,
-                             membership=membership_for(self.admin,self.org), payment_method='cash')
+                             membership=membership_for(self.admin,self.org), payment_method='cash',
+                             cash_received=Decimal('20'))
         cart.refresh_from_db()
         self.assertEqual(cart.created_by, self.sales)
         row = self.listing(tab='all').context['carts'][0]
@@ -235,7 +257,7 @@ class WorkspaceConcurrencyTests(fixtures.CartFixture, TransactionTestCase):
                 return materialize(token=token, organization=self.org, actor=self.admin,
                                    membership=membership_for(self.admin,self.org), action='add', data=data).pk
             finally:
-                close_old_connections()
+                connections.close_all()
         with ThreadPoolExecutor(max_workers=2) as pool:
             futures = [pool.submit(save) for _ in range(2)]
             ids = [f.result(timeout=30) for f in futures]

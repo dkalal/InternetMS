@@ -2,6 +2,7 @@
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db.models import Case, IntegerField, Q, Value, When
 from django.utils import timezone
@@ -9,6 +10,24 @@ from django.utils import timezone
 from products.packaging import PackagingError, identifier, whole_quantity
 from products.packaging_models import ProductPackaging
 from .models import ContainerAllocation, ProvisionalContainerAllocation, StockContainer
+
+
+CART_ITEM_UNAVAILABLE = 'This item is unavailable in Cart Builder. Use the Box or Meter SKU configured for box opening.'
+CART_REMOVE_UNAVAILABLE_ITEMS = 'Remove unavailable items from this draft before continuing.'
+
+
+def cart_packaging_enabled():
+    # The original Cart Builder workflow is suspended in favor of box opening.
+    return getattr(settings, 'CART_COMMERCIAL_PACKAGING_ENABLED', False)
+
+
+def cart_line_uses_packaging(line):
+    return (
+        line.product.packaging_enabled
+        or line.packaging_id is not None
+        or line.packaging_version is not None
+        or line.unit_factor is not None
+    )
 
 
 def sale_snapshot(*, organization, product, packaging_id, quantity, version):
@@ -22,7 +41,7 @@ def sale_snapshot(*, organization, product, packaging_id, quantity, version):
     if not product.sales_unit_id or not product.sales_unit.is_active or product.sales_unit.tenant_id != organization.pk:
         raise PackagingError('The base unit is unavailable.')
     if identifier(version) != product.packaging_version:
-        raise PackagingError('Product configuration changed. Review the selected unit and physical pieces again.')
+        raise PackagingError('Product configuration changed. Reload this page and review the selling unit and pieces.')
     package = None
     if packaging_id not in (None, ''):
         package = ProductPackaging.objects.unscoped().select_related('unit', 'product').filter(
@@ -62,12 +81,15 @@ def eligible_containers(*, organization, line):
     return qs.annotate(piece_order=Case(When(state='sealed', then=Value(1)), default=Value(0), output_field=IntegerField())).order_by('piece_order', 'received_at', 'pk')
 
 
-def suggest(*, organization, line, used=None):
+def suggest(*, organization, line, used=None, container_ids=None):
     used = used or {}
     remaining = line.base_quantity
     result = []
     # Bounded physical review; do not enumerate a growing stock catalog.
-    for container in eligible_containers(organization=organization, line=line)[:2000]:
+    containers = eligible_containers(organization=organization, line=line)
+    if container_ids is not None:
+        containers = containers.filter(pk__in=container_ids)
+    for container in containers[:2000]:
         available = container.remaining_quantity - used.get(container.pk, Decimal('0'))
         if available <= 0 or (line.packaging_id and available != line.unit_factor):
             continue
@@ -83,7 +105,7 @@ def validate_selection(*, organization, line, selections, used=None, locked=None
     validate_sale_line(organization=organization, line=line)
     used = used or {}
     if not selections or len(selections) > 2000:
-        raise PackagingError('Review and select physical pieces before payment; at most 2,000 pieces per line.')
+        raise PackagingError('Review and select physical pieces before payment.')
     eligible = {c.pk: c for c in eligible_containers(organization=organization, line=line).filter(pk__in=[pk for pk, _ in selections])}
     seen = set()
     total = Decimal('0')
@@ -101,8 +123,10 @@ def validate_selection(*, organization, line, selections, used=None, locked=None
         seen.add(pk)
         total += quantity
         result.append((container, quantity))
-    if total != line.base_quantity:
-        raise PackagingError('Selected pieces must equal the exact base quantity on the line.')
+    if total < line.base_quantity:
+        raise PackagingError(f'Allocate {line.base_quantity - total:.0f} more base units to match the quantity.')
+    if total > line.base_quantity:
+        raise PackagingError(f'Remove {total - line.base_quantity:.0f} base units from the pieces to match the quantity.')
     return result
 
 

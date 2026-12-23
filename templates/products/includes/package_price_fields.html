@@ -1,0 +1,10 @@
+<fieldset class="min-w-0 space-y-2">
+  <legend class="text-sm font-semibold text-slate-950">Prices per pack (TZS)</legend>
+  <div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    {% include 'components/form_field.html' with field=form.standard_price only %}
+    {% include 'components/form_field.html' with field=form.technician_price only %}
+    {% include 'components/form_field.html' with field=form.wholesale_price only %}
+    {% include 'components/form_field.html' with field=form.wholesale_min_packs only %}
+  </div>
+  <p class="text-xs text-slate-600">The standard price is required. The wholesale price needs a wholesale sale and enough quantity to meet the minimum.</p>
+</fieldset>

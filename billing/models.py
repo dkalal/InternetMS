@@ -211,6 +211,14 @@ class BillingDocument(models.Model):
     )
     payment_date = models.DateField(blank=True, null=True)
     payment_method = models.CharField(max_length=50, blank=True, default="")
+    cash_received = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        blank=True,
+        null=True,
+        editable=False,
+        help_text="Cash tendered for a receipt; null for non-cash and legacy records.",
+    )
     payment_reference = models.CharField(
         max_length=80,
         blank=True,
@@ -368,6 +376,12 @@ class BillingDocument(models.Model):
 
 
 class BillingLineItem(models.Model):
+    cable_pieces = models.JSONField(default=list, blank=True)
+
+    @property
+    def cable_piece_display(self):
+        return " + ".join(f"{length} m" for length in self.cable_pieces)
+
     packaging = models.ForeignKey('products.ProductPackaging', on_delete=models.PROTECT, null=True, blank=True, editable=False)
     packaging_version = models.PositiveIntegerField(null=True, blank=True, editable=False)
     unit_factor = models.DecimalField(max_digits=16, decimal_places=6, null=True, blank=True, editable=False)
