@@ -68,3 +68,25 @@ same-unit behavior below by default.
 - Receiving is server-authorized, atomic, tenant-scoped, row-locked, idempotent, and all-or-nothing.
 - Confirmed purchases, lines, movements, cost snapshots, and serial history are immutable.
 - Phase 2 may improve the high-volume grid and product search, but must not reintroduce package conversion or inline quick creation unless separately approved.
+
+## RESOURCE-EFFICIENT ENGINEERING MODE
+
+Optimize Codex usage while preserving production safety.
+
+- Reuse verified findings from earlier phases.
+- Inspect only files relevant to the current task.
+- Avoid repeating repository-wide discovery.
+- Avoid unnecessary external research.
+- Avoid rereading unchanged documentation unless required.
+- Run targeted tests for affected functionality.
+- Reuse verified baseline results when the exact tested source and environment remain applicable.
+- Run full regression only where integration risk, changed source or repository requirements justify it.
+- Avoid unnecessary Docker builds.
+- Avoid unnecessary intermediate documentation.
+- Avoid speculative refactoring.
+- Do not introduce additional implementation phases.
+- Complete related authorized tasks in one execution.
+- Resolve routine engineering decisions autonomously.
+- Report blockers only when genuinely material.
+- Keep the final report under 500 words unless critical findings require additional explanation.
+- Never sacrifice data integrity, security, tenant isolation or recovery capability to reduce usage.

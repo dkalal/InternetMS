@@ -1,0 +1,11 @@
+{% if form.errors %}
+  <div role="alert" tabindex="-1" data-packaging-error class="space-y-1 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+    {% for error in form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+    {% for field in form.visible_fields %}
+      {% if field.errors %}<p>Check <a href="#{{ field.id_for_label }}" class="font-semibold underline">{{ field.label }}</a>.</p>{% endif %}
+    {% endfor %}
+    {% for field in form.hidden_fields %}
+      {% if field.errors %}<p>Reload the page for the latest details, then try again.</p>{% endif %}
+    {% endfor %}
+  </div>
+{% endif %}

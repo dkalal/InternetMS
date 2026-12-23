@@ -1,5 +1,6 @@
 from django.shortcuts import render, get_object_or_404, redirect
 from django.views.generic import ListView, DetailView, CreateView, UpdateView, DeleteView
+from django.utils.cache import add_never_cache_headers
 from django.urls import reverse, reverse_lazy
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.contrib.auth.decorators import login_required
@@ -9,15 +10,14 @@ from django.contrib import messages
 from django.db.models import F, Q
 from custom_fields.mixins import CustomFieldPageContextMixin
 from .models import Product, ProductCategory
-from .forms import ProductForm, ProductUnitSuccessorForm
-from .services import ProductUnitTransitionError, ProductUnitTransitionService
+from .forms import ProductForm
 from custom_fields.services import CustomFieldService
 from users.permissions import PermissionCode, has_tenant_permission, require_permission
 from inventory.services import audit
 from users.tenancy import require_organization
 from internetservices.listing import apply_sort, clean_page_size, page_context, positive_decimal
 from django.core import signing
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpResponse, Http404
 from uuid import uuid4
 from audit.models import AuditLog
@@ -120,75 +120,43 @@ class ProductDetailView(CustomFieldPageContextMixin, LoginRequiredMixin, DetailV
     def get_queryset(self):
         organization = require_organization(self.request)
         require_permission(self.request, PermissionCode.PRODUCT_VIEW)
-        return super().get_queryset().filter(organization=organization)
+        return super().get_queryset().filter(tenant=organization, organization=organization).select_related('sales_unit')
 
     def get_context_data(self, **kwargs):
+        from inventory.box_opening import authorize_opening, validate_box_opening_product
+        from inventory.models import BoxOpeningRule
+        from inventory.services import InventoryError
+        from .packaging import authorize as authorize_stock_configuration
+
         context = super().get_context_data(**kwargs)
-        context["custom_fields"] = CustomFieldService.get_custom_field_values(self.object)
-        context["has_unit_history"] = self.object.has_unit_history()
-        context['can_open_box'] = has_tenant_permission(
-            self.request.user, self.object.organization, PermissionCode.INVENTORY_OPEN_BOX,
-            membership=getattr(self.request, 'membership', None),
-        )
+        product = self.object
+        context['custom_fields'] = CustomFieldService.get_custom_field_values(product)
         context.update(self.get_custom_field_modal_context(target_model="product"))
+        organization = require_organization(self.request)
+        access = {'organization': organization, 'actor': self.request.user,
+                  'support_session': getattr(self.request, 'support_access', None)}
+        try:
+            validate_box_opening_product(organization, product)
+            authorize_opening(**access)
+        except (InventoryError, PermissionDenied):
+            return context
+
+        rule = BoxOpeningRule.objects.filter(
+            tenant=organization, organization=organization,
+            box_product__tenant=organization, box_product__organization=organization,
+            meter_product__tenant=organization, meter_product__organization=organization,
+        ).filter(Q(box_product=product) | Q(meter_product=product)).select_related('box_product', 'meter_product').first()
+        if rule:
+            context['box_opening_rule'] = rule
+        else:
+            try:
+                authorize_stock_configuration(**access, stock=True)
+            except PermissionDenied:
+                pass
+            else:
+                context['can_configure_box'] = True
         return context
 
-
-@login_required
-def product_unit_successor(request, pk):
-    organization = require_organization(request)
-    require_permission(request, PermissionCode.PRODUCT_MANAGE)
-    require_permission(request, PermissionCode.COST_REPORT_VIEW)
-    source = get_object_or_404(
-        Product.objects.unscoped().select_related('sales_unit', 'catalog_category'),
-        pk=pk,
-        tenant=organization,
-    )
-    if not source.has_unit_history():
-        messages.info(request, 'This product has no transaction history. Edit its unit directly instead.')
-        return redirect('product-update', pk=source.pk)
-
-    form = ProductUnitSuccessorForm(
-        request.POST or None,
-        organization=organization,
-        source_product=source,
-    )
-    if request.method == 'POST' and form.is_valid():
-        try:
-            successor, created = ProductUnitTransitionService.create_successor(
-                organization=organization,
-                source_product_id=source.pk,
-                actor=request.user,
-                transition_key=form.cleaned_data['transition_key'],
-                values=form.cleaned_data,
-            )
-        except ProductUnitTransitionError as exc:
-            form.add_error(None, str(exc))
-        else:
-            if created:
-                messages.success(
-                    request,
-                    f'{successor.name} was created in {successor.get_measure_unit_display()}. '
-                    f'{source.name} was made inactive; its history and stock were not moved.',
-                )
-            else:
-                messages.info(request, 'This unit transition was already completed; no duplicate product was created.')
-            return redirect('product-detail', pk=successor.pk)
-
-    open_document_count = source.billinglineitem_set.filter(
-        document__tenant=organization,
-        document__document_type='invoice',
-        document__status__in=('draft', 'sent', 'issued', 'partially_paid'),
-    ).values('document_id').distinct().count()
-    draft_cart_count = source.cart_lines.filter(
-        cart__tenant=organization, cart__status='draft',
-    ).values('cart_id').distinct().count()
-    return render(request, 'products/product_unit_successor.html', {
-        'source': source,
-        'form': form,
-        'open_document_count': open_document_count,
-        'draft_cart_count': draft_cart_count,
-    })
 
 class ProductCreateView(CustomFieldPageContextMixin, LoginRequiredMixin, CreateView):
     model = Product
@@ -243,6 +211,14 @@ class ProductCreateView(CustomFieldPageContextMixin, LoginRequiredMixin, CreateV
     def dispatch(self, request, *args, **kwargs):
         require_organization(request)
         require_permission(request, PermissionCode.PRODUCTS_CREATE)
+        if request.GET.get('purchase_modal') == 'workspace' and request.method in ('GET', 'POST'):
+            from .workspace import product_workspace
+
+            require_permission(request, PermissionCode.PURCHASES_CREATE)
+            response = product_workspace(request, purchase_modal=True)
+            response['X-Frame-Options'] = 'SAMEORIGIN'
+            add_never_cache_headers(response)
+            return response
         if request.GET.get('purchase_modal') != '1' and (request.method == 'GET' or 'rows' in request.POST):
             from .workspace import product_workspace
             return product_workspace(request)
@@ -410,7 +386,23 @@ class ProductUpdateView(CustomFieldPageContextMixin, LoginRequiredMixin, UpdateV
         context = super().get_context_data(**kwargs)
         context.update(self.get_custom_field_modal_context(target_model="product"))
         context["has_movement_history"] = getattr(context["form"], "has_movement_history", False)
-        categories = ProductCategory.objects.filter(tenant=require_organization(self.request)).prefetch_related('allowed_units')
+        organization = require_organization(self.request)
+        product = self.object
+        if (
+            product.is_active and product.track_stock and not product.is_serialized
+            and product.item_type == Product.ItemType.PHYSICAL
+        ):
+            from .packaging import authorize
+            try:
+                authorize(
+                    organization=organization, actor=self.request.user,
+                    support_session=getattr(self.request, 'support_access', None),
+                )
+            except PermissionDenied:
+                pass
+            else:
+                context['can_manage_selling_units'] = True
+        categories = ProductCategory.objects.filter(tenant=organization).prefetch_related('allowed_units')
         context['unit_rules'] = {
             str(category.pk): {
                 'allowed': [unit.pk for unit in category.allowed_units.all()],
@@ -456,7 +448,9 @@ def product_packaging(request, pk):
     from . import packaging as policy
     from inventory.models import InventoryBalance
     from inventory.packaging import PackagingActivationService, prepare_existing_balance
-    from inventory.packaging_forms import PackageConfigurationForm, PackagePriceForm, ActivationForm, CountedContainers
+    from inventory.packaging_forms import (
+        ActivationForm, CountedContainers, PackageConfigurationForm, PackagePriceForm, packaging_admin_errors,
+    )
     organization = require_organization(request)
     support = getattr(request, 'support_access', None)
     policy.authorize(organization=organization, actor=request.user, support_session=support)
@@ -468,29 +462,43 @@ def product_packaging(request, pk):
     balance = InventoryBalance.objects.filter(tenant=organization, product=product).first()
     quantity = balance.quantity if balance else product.quantity
     average = balance.average_cost if balance else product.buying_price
-    activation = ActivationForm(request.POST if request.method == 'POST' and action != 'configure' else None, prefix='activation',
+    activation = ActivationForm(request.POST if action in {'activate', 'disable', 'prepare'} else None, prefix='activation',
         initial={'expected_quantity': quantity, 'expected_average_cost': average, 'expected_version': product.packaging_version})
     from inventory.packaging_transport import expand_fields
     transport_error = None
     counted_data = request.POST if action == 'activate' else None
     try:
         counted_data = expand_fields(counted_data, 'counted_payload')
-    except ValidationError as exc:
-        transport_error = str(exc)
+    except ValidationError:
+        transport_error = 'The count is incomplete or too large. Check the rows you entered and try again.'
     packages = list(product.packaging_definitions.filter(tenant=organization).select_related('unit').order_by('-version'))
-    counted = CountedContainers(counted_data, prefix='counted', form_kwargs={'organization': organization, 'product': product, 'packages': packages})
+    counted = CountedContainers(
+        counted_data, prefix='counted', form_kwargs={'organization': organization, 'product': product, 'packages': packages},
+        error_messages={
+            'missing_management_form': 'The count is missing some details. Reload the page and try again.',
+            'too_many_forms': 'Enter no more than %(num)s packs or pieces.',
+        },
+    )
     if transport_error:
         activation.is_valid()
         activation.add_error(None, transport_error)
-    price_forms = []
+    active_price_forms = []
+    retired_packages = []
     target = None
     for package in packages:
         bound = action in {'prices', 'retire'} and request.POST.get('packaging_id') == str(package.pk)
+        if not package.is_active and not bound:
+            retired_packages.append(package)
+            continue
         form = PackagePriceForm(request.POST if bound and action == 'prices' else None, prefix=f'price_{package.pk}',
             initial={name: getattr(package, name) for name in PackagePriceForm.base_fields})
-        price_forms.append((package, form))
+        if package.is_active:
+            active_price_forms.append((package, form))
+        else:
+            retired_packages.append(package)
         if bound:
             target = (package, form)
+    operation_errors = []
     if request.method == 'POST':
         error_form = configuration if action == 'configure' else target[1] if target else activation
         try:
@@ -498,11 +506,17 @@ def product_packaging(request, pk):
             if action == 'configure' and configuration.is_valid():
                 policy.PackagingService.configure(organization=organization, actor=request.user, product_id=product.pk,
                     unit_id=configuration.cleaned_data['unit'].pk, factor=configuration.cleaned_data['factor'],
-                    prices={name: configuration.cleaned_data[name] for name in PackagePriceForm.base_fields}, support_session=support)
+                    prices={name: configuration.cleaned_data[name] for name in policy.PACKAGE_PRICE_FIELDS},
+                    wholesale_min_packs=configuration.cleaned_data['wholesale_min_packs'], support_session=support)
                 changed = True
             elif action == 'prices' and target and target[1].is_valid():
+                price_form = target[1]
+                minimum = {}
+                if price_form.add_prefix('wholesale_min_packs') in request.POST:
+                    minimum['wholesale_min_packs'] = price_form.cleaned_data['wholesale_min_packs']
                 policy.PackagingService.update_prices(organization=organization, actor=request.user, product_id=product.pk,
-                    packaging_id=target[0].pk, prices=target[1].cleaned_data, support_session=support)
+                    packaging_id=target[0].pk, prices={name: price_form.cleaned_data[name] for name in policy.PACKAGE_PRICE_FIELDS},
+                    support_session=support, **minimum)
                 changed = True
             elif action == 'retire' and target:
                 policy.PackagingService.retire(organization=organization, actor=request.user, product_id=product.pk,
@@ -527,13 +541,24 @@ def product_packaging(request, pk):
                         enabled=action == 'activate', containers=rows, support_session=support, **values)
                     changed = True
             elif action not in {'configure', 'prices', 'retire', 'activate', 'disable', 'prepare'} or action in {'prices', 'retire'} and not target:
-                raise policy.PackagingError('Choose a valid packaging action for this product.')
+                operation_errors.append('Choose an available action for this product.')
             if changed:
-                messages.success(request, 'Packaging action recorded. Existing transaction history and base unit are preserved.')
+                messages.success(request, {
+                    'configure': 'Pack added.',
+                    'prices': 'Pack prices saved.',
+                    'retire': 'This pack is no longer available for new transactions.',
+                    'prepare': 'Stock confirmed. You can now enter your pack count.',
+                    'activate': 'Pack sales are on.',
+                    'disable': 'Pack sales are off.',
+                }[action])
                 return redirect('product-packaging', pk=product.pk)
         except ValidationError as exc:
-            error_form.is_valid()
-            error_form.add_error(None, str(exc))
+            friendly_errors = packaging_admin_errors(exc)
+            if error_form.is_bound:
+                error_form.add_error(None, ValidationError(friendly_errors))
+            else:
+                operation_errors.extend(friendly_errors)
     return render(request, 'products/product_packaging.html', {'product': product, 'configuration': configuration,
-        'activation': activation, 'counted': counted, 'price_forms': price_forms, 'base_quantity': quantity,
-        'average_cost': average, 'workflow_ready': policy.workflows_ready(), 'needs_balance_preparation': balance is None and quantity > 0})
+        'activation': activation, 'counted': counted, 'active_price_forms': active_price_forms,
+        'retired_packages': retired_packages, 'base_quantity': quantity, 'operation_errors': operation_errors,
+        'workflow_ready': policy.workflows_ready(), 'needs_balance_preparation': balance is None and quantity > 0})

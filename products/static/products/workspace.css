@@ -5,3 +5,8 @@
 .product-paste-dialog{width:min(650px,95vw);padding:24px;border:1px solid #ddd6fe;border-radius:12px}.product-paste-dialog::backdrop{background:#0f172a80}.product-paste-dialog h2{font-size:20px;font-weight:700}.product-paste-dialog p{margin:12px 0}.product-paste-dialog textarea{width:100%;padding:10px;border:1px solid #cbd5e1;border-radius:6px;font-family:monospace}.product-paste-dialog [role=alert]{color:#be123c}
 
 .product-detail-section{width:100%;border-top:1px solid #ddd6fe;padding-top:8px}.product-detail-section summary{cursor:pointer;font-weight:600}
+
+/* Keep the purchase catalogue within its iframe without external Preflight. */
+body.jims-embedded { margin: 0; }
+.jims-embedded .jims-workspace,
+.jims-embedded .product-workspace * { box-sizing: border-box; }

@@ -1,9 +1,156 @@
-{% extends 'base.html' %}{% load number_display %}
-{% block title %}Physical containers{% endblock %}
-{% block content %}<div class="space-y-5"><h1 class="jims-page-title">{{ product.name }} / Physical containers</h1>
-<p>All quantities use {{ product.get_measure_unit_display }}. Returned pieces remain separate. Cut or dispatch only after successful paid posting.</p>
-<form method="get" class="flex flex-wrap gap-3"><label>Container label<input name="q" value="{{ request.GET.q }}" class="rounded border p-2"></label><label>State<select name="state" class="rounded border p-2"><option value="">All states</option>{% for value,label in states %}<option value="{{ value }}" {% if request.GET.state == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label><button class="jims-btn jims-btn-secondary">Search</button></form>
-<div class="overflow-x-auto"><table class="w-full min-w-[56rem] text-left text-sm"><thead><tr><th class="whitespace-nowrap px-3 py-2">Label</th><th class="whitespace-nowrap px-3 py-2">State</th><th class="whitespace-nowrap px-3 py-2">Original</th><th class="whitespace-nowrap px-3 py-2">Remaining</th><th class="whitespace-nowrap px-3 py-2">Expiry</th><th class="whitespace-nowrap px-3 py-2">Action</th></tr></thead><tbody>
-{% for container in page_obj %}<tr class="border-t"><td class="whitespace-nowrap px-3 py-2 font-mono text-xs">{{ container.label }}</td><td class="whitespace-nowrap px-3 py-2">{{ container.get_state_display }}</td><td class="whitespace-nowrap px-3 py-2">{{ container.original_quantity|quantity_display }}</td><td class="whitespace-nowrap px-3 py-2">{{ container.remaining_quantity|quantity_display }}</td><td class="whitespace-nowrap px-3 py-2">{{ container.expiry_date|default:'Not set' }}</td><td class="whitespace-nowrap px-3 py-2">{% if INVENTORY_CAN_MANAGE_STOCK and container.remaining_quantity %}<a class="underline" href="{% url 'inventory:container_waste' container.pk %}">Record wastage</a>{% endif %}</td></tr>{% empty %}<tr><td colspan="6">No physical containers.</td></tr>{% endfor %}
-</tbody></table></div>
-<nav class="flex gap-4">{% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&amp;state={{ request.GET.state|urlencode }}&amp;q={{ request.GET.q|urlencode }}">Previous</a>{% endif %}<span>{{ page_obj.number }} / {{ page_obj.paginator.num_pages }}</span>{% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&amp;state={{ request.GET.state|urlencode }}&amp;q={{ request.GET.q|urlencode }}">Next</a>{% endif %}</nav></div>{% endblock %}
+{% extends 'base.html' %}
+{% load number_display %}
+{% block title %}Physical containers | {{ product.name }}{% endblock %}
+{% block body_class %}jims-list-shell{% endblock %}
+
+{% block content %}
+{% include "inventory/includes/module_nav.html" %}
+{% url 'inventory:packaging_containers' product.pk as containers_url %}
+<div class="jims-list-page space-y-5">
+  <header class="min-w-0">
+    <a href="{% url 'inventory:stock_list' %}" class="jims-btn jims-btn-quiet jims-btn-compact -ml-2 mb-2">
+      {% include "components/icons/arrow-left.html" with icon_class="h-4 w-4" only %} Back to stock
+    </a>
+    <h1 class="break-words text-2xl font-bold tracking-tight text-slate-950">Physical containers</h1>
+    <p class="mt-1 flex flex-wrap items-baseline gap-x-2 gap-y-1 text-sm text-slate-600">
+      <span class="min-w-0 break-words font-semibold text-slate-900">{{ product.name }}</span>
+      {% if product.sku %}<span class="min-w-0 break-all rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700">{{ product.sku }}</span>{% endif %}
+    </p>
+  </header>
+
+  {% if summary.total %}
+    <dl class="jims-panel grid grid-cols-2 divide-slate-200 overflow-hidden sm:grid-cols-3 sm:divide-x">
+      <div class="col-span-2 border-b border-slate-200 bg-brand-50 px-4 py-3 sm:col-span-1 sm:border-b-0">
+        <dt class="text-sm font-medium text-slate-700">Total physical remainder</dt>
+        <dd class="mt-1 break-words text-2xl font-bold tabular-nums text-slate-950">{{ summary.remaining|quantity_display }} <span class="text-sm font-medium text-slate-700">{{ base_unit }}</span></dd>
+      </div>
+      <div class="border-r border-slate-200 px-4 py-3 sm:border-r-0">
+        <dt class="text-xs font-medium text-slate-700 sm:text-sm">Total containers</dt>
+        <dd class="mt-1 text-2xl font-bold tabular-nums text-slate-950">{{ summary.total|quantity_display }}</dd>
+      </div>
+      <div class="px-4 py-3">
+        <dt class="text-xs font-medium text-slate-700 sm:text-sm">Sealed containers</dt>
+        <dd class="mt-1 text-2xl font-bold tabular-nums text-slate-950">{{ summary.sealed|quantity_display }}</dd>
+      </div>
+    </dl>
+  {% endif %}
+
+  <p class="flex items-start gap-2 text-sm leading-5 text-slate-700">
+    {% include "components/icons/circle-alert.html" with icon_class="mt-0.5 h-4 w-4 shrink-0 text-brand-700" only %}
+    <span>Keep returned pieces separate. Cut or dispatch only after payment has posted successfully.</span>
+  </p>
+
+  <section class="jims-list-results jims-panel overflow-hidden" aria-labelledby="container-list-title">
+    <div class="border-b border-slate-200 px-4 py-3">
+      <h2 id="container-list-title" class="text-base font-semibold text-slate-950">Container register</h2>
+      <form method="get" action="{{ containers_url }}" role="search" aria-label="Filter containers" class="mt-3 grid gap-3 sm:grid-cols-[minmax(0,1fr)_13rem_auto] sm:items-end">
+        <div class="min-w-0">
+          <label for="container-search" class="block text-sm font-medium text-slate-700">Container label</label>
+          <input id="container-search" type="search" name="q" value="{{ query }}" placeholder="Full label or first 8 characters"
+                 class="mt-1 min-h-10 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-700">
+        </div>
+        <div class="min-w-0">
+          <label for="container-state" class="block text-sm font-medium text-slate-700">State</label>
+          <select id="container-state" name="state" class="jims-select mt-1 min-h-10 w-full">
+            <option value="">All states</option>
+            {% for value, label in states %}
+              <option value="{{ value }}"{% if state == value %} selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button type="submit" class="jims-btn jims-btn-primary">
+            {% include "components/icons/search.html" with icon_class="h-4 w-4" only %} Apply filters
+          </button>
+          {% if query or state %}<a href="{{ containers_url }}" class="jims-btn jims-btn-quiet">Clear filters</a>{% endif %}
+        </div>
+      </form>
+    </div>
+
+    {% if page_obj.object_list %}
+      <div class="jims-table-wrap jims-desktop-table" tabindex="0" role="region" aria-labelledby="container-list-title">
+        <table class="jims-table">
+          <caption class="sr-only">Physical containers for {{ product.name }}</caption>
+          <thead>
+            <tr>
+              <th scope="col">Container label</th>
+              <th scope="col">State</th>
+              <th scope="col" class="!text-right">Original</th>
+              <th scope="col" class="!text-right">Remaining</th>
+              <th scope="col">Expiry date</th>
+              {% if can_record_wastage %}<th scope="col" class="!text-right">Action</th>{% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for container in page_obj %}
+              <tr>
+                <td class="font-mono text-xs font-medium text-slate-900">{{ container.label }}</td>
+                <td>{% include "inventory/includes/container_state.html" with container=container only %}</td>
+                <td class="!text-right tabular-nums text-slate-600">{{ container.original_quantity|quantity_display }} <span class="text-xs">{{ base_unit }}</span></td>
+                <td class="!text-right font-semibold tabular-nums text-slate-950">{{ container.remaining_quantity|quantity_display }} <span class="text-xs font-normal text-slate-600">{{ base_unit }}</span></td>
+                <td class="whitespace-nowrap text-slate-600">{{ container.expiry_date|date:"d M Y"|default:"Not set" }}</td>
+                {% if can_record_wastage %}
+                  <td class="!text-right">
+                    {% if container.remaining_quantity %}
+                      {% include "inventory/includes/container_wastage_link.html" with container=container only %}
+                    {% else %}
+                      <span aria-hidden="true" class="text-slate-500">&mdash;</span><span class="sr-only">No stock remaining</span>
+                    {% endif %}
+                  </td>
+                {% endif %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="jims-mobile-list">
+        {% for container in page_obj %}
+          <article class="min-w-0 rounded-xl border border-slate-200 bg-white p-3.5">
+            <h3 class="break-words font-mono text-[11px] font-semibold text-slate-900 min-[360px]:text-xs">{{ container.label }}</h3>
+            <div class="mt-2">{% include "inventory/includes/container_state.html" with container=container only %}</div>
+            <dl class="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-slate-100 pt-3">
+              <div>
+                <dt class="text-xs text-slate-600">Remaining</dt>
+                <dd class="mt-0.5 break-words text-lg font-bold tabular-nums text-slate-950">{{ container.remaining_quantity|quantity_display }} <span class="text-xs font-medium text-slate-600">{{ base_unit }}</span></dd>
+              </div>
+              <div>
+                <dt class="text-xs text-slate-600">Original</dt>
+                <dd class="mt-0.5 break-words text-sm tabular-nums text-slate-700">{{ container.original_quantity|quantity_display }} {{ base_unit }}</dd>
+              </div>
+              <div class="col-span-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-600">
+                <dt class="font-medium">Expiry date</dt>
+                <dd>{{ container.expiry_date|date:"d M Y"|default:"Not set" }}</dd>
+              </div>
+            </dl>
+            {% if can_record_wastage and container.remaining_quantity %}
+              <div class="mt-3 border-t border-slate-100 pt-2">
+                {% include "inventory/includes/container_wastage_link.html" with container=container only %}
+              </div>
+            {% endif %}
+          </article>
+        {% endfor %}
+      </div>
+
+      <div class="jims-list-pagination flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-3 text-sm text-slate-600">
+        <p>Showing <strong class="font-semibold text-slate-900">{{ page_obj.start_index }}&ndash;{{ page_obj.end_index }}</strong> of <strong class="font-semibold text-slate-900">{{ page_obj.paginator.count }}</strong> container{{ page_obj.paginator.count|pluralize }}</p>
+        {% if page_obj.has_other_pages %}
+          <nav class="flex flex-wrap items-center gap-2" aria-label="Container pagination">
+            {% if page_obj.has_previous %}
+              <a href="?page={{ page_obj.previous_page_number }}{% if filter_querystring %}&amp;{{ filter_querystring }}{% endif %}" rel="prev" class="jims-btn jims-btn-secondary jims-btn-compact">Previous</a>
+            {% endif %}
+            <span aria-current="page">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+            {% if page_obj.has_next %}
+              <a href="?page={{ page_obj.next_page_number }}{% if filter_querystring %}&amp;{{ filter_querystring }}{% endif %}" rel="next" class="jims-btn jims-btn-secondary jims-btn-compact">Next</a>
+            {% endif %}
+          </nav>
+        {% endif %}
+      </div>
+    {% elif query or state %}
+      {% include "components/empty_state.html" with title="No matching containers" message="Check the label or choose a different state." action_url=containers_url action_label="Show all containers" only %}
+    {% else %}
+      {% include "components/empty_state.html" with title="No physical containers yet" message="Containers appear here after eligible stock is received or an opening physical count is recorded." only %}
+    {% endif %}
+  </section>
+</div>
+{% endblock %}

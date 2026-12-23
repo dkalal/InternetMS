@@ -53,10 +53,72 @@ class PackagingAdministrationTests(PackagingFixture, TestCase):
     def test_unknown_action_and_foreign_product_are_rejected_without_mutation(self, ready):
         response = self.client.post(reverse('product-packaging', args=[self.product.pk]), {'action': 'destroy_all'})
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, 'Choose a valid packaging action')
+        self.assertContains(response, 'Choose an available action for this product.')
         foreign = Product.objects.create(tenant=self.other, organization=self.other, name='Foreign', sku='FOREIGN', quantity=0, stock=0, buying_price=1, selling_price=3)
         self.assertEqual(self.client.get(reverse('product-packaging', args=[foreign.pk])).status_code, 404)
         self.assertEqual(ProductPackaging.objects.count(), 0)
+
+    def test_invalid_package_prices_show_plain_english_feedback_and_keep_submitted_values(self, ready):
+        package = self.configure()
+        self.stock('305')
+        url = reverse('product-packaging', args=[self.product.pk])
+        response = self.client.post(url, {
+            'action': 'prices', 'packaging_id': str(package.pk),
+            f'price_{package.pk}-standard_price': '305',
+            f'price_{package.pk}-wholesale_price': '1000',
+        })
+        self.assertContains(response, 'Each selling price must be higher than the cost')
+        self.assertContains(response, 'value="1000"')
+        package.refresh_from_db()
+        self.assertEqual(package.standard_price, Decimal('900'))
+
+        response = self.client.post(url, {
+            'action': 'configure', 'configuration-unit': self.base.pk,
+            'configuration-factor': '305', 'configuration-standard_price': '900',
+        })
+        self.assertContains(response, 'Choose a package type that is different from the stock unit.')
+        self.assertEqual(ProductPackaging.objects.count(), 1)
+
+    def test_package_price_form_uses_standard_price_and_preserves_old_retail_value(self, ready):
+        package = self.configure()
+        ProductPackaging.objects.unscoped().filter(pk=package.pk).update(retail_price=Decimal('850'))
+        url = reverse('product-packaging', args=[self.product.pk])
+        response = self.client.get(url)
+        self.assertContains(response, 'Standard price')
+        self.assertNotContains(response, 'Regular price')
+        self.assertNotContains(response, 'Retail price')
+        self.assertNotContains(response, f'name="price_{package.pk}-retail_price"')
+        response = self.client.post(url, {
+            'action': 'prices', 'packaging_id': str(package.pk),
+            f'price_{package.pk}-standard_price': '925', f'price_{package.pk}-retail_price': '999',
+        })
+        self.assertRedirects(response, url)
+        package.refresh_from_db()
+        self.assertEqual(package.standard_price, Decimal('925'))
+        self.assertEqual(package.retail_price, Decimal('850'))
+        self.assertEqual(package.price_for_sale_category(sale_pricing_category='retail', base_quantity=305), Decimal('925'))
+
+    def test_package_minimum_is_optional_and_editing_it_updates_configuration(self, ready):
+        package = self.configure()
+        self.product.refresh_from_db()
+        version = self.product.packaging_version
+        self.assertIsNone(package.wholesale_min_packs)
+        url = reverse('product-packaging', args=[self.product.pk])
+        data = {'action': 'prices', 'packaging_id': str(package.pk),
+                f'price_{package.pk}-standard_price': '900', f'price_{package.pk}-wholesale_price': '700'}
+        self.assertContains(self.client.get(url), 'Minimum packs for wholesale')
+        self.assertEqual(self.client.post(url, {**data, f'price_{package.pk}-wholesale_min_packs': '0'}).status_code, 200)
+        self.assertRedirects(self.client.post(url, {**data, f'price_{package.pk}-wholesale_min_packs': '2'}), url)
+        package.refresh_from_db()
+        self.product.refresh_from_db()
+        self.assertEqual(package.wholesale_min_packs, 2)
+        self.assertEqual(self.product.packaging_version, version + 1)
+        self.assertRedirects(self.client.post(url, data), url)
+        package.refresh_from_db()
+        self.assertEqual(package.wholesale_min_packs, 2)
+        self.assertRedirects(self.client.post(url, {**data, f'price_{package.pk}-wholesale_min_packs': ''}), url)
+        package.refresh_from_db()
+        self.assertIsNone(package.wholesale_min_packs)
 
     def test_large_counted_activation_uses_bounded_payload_under_small_global_field_limit(self, ready):
         import json

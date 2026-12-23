@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal
+import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -290,6 +291,7 @@ class BoxOpeningRule(TenantModel):
 class BoxOpening(TenantModel):
     rule = models.ForeignKey(BoxOpeningRule, on_delete=models.PROTECT, related_name='openings')
     request_key = models.UUIDField()
+    requested_meters = models.PositiveIntegerField(null=True, blank=True)
     meters = models.PositiveIntegerField()
     transferred_cost = models.DecimalField(max_digits=16, decimal_places=6)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT)
@@ -316,6 +318,32 @@ class BoxOpening(TenantModel):
 
     def delete(self, *args, **kwargs):
         raise ValidationError('Posted box openings are immutable.')
+
+
+class CableRoll(TenantModel):
+    opening = models.OneToOneField(BoxOpening, on_delete=models.PROTECT, related_name='roll')
+    label = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    remaining_meters = models.PositiveIntegerField()
+    remaining_cost = models.DecimalField(max_digits=16, decimal_places=6)
+    objects = TenantScopedManager()
+
+    class Meta:
+        constraints = [models.CheckConstraint(
+            condition=Q(tenant=models.F('organization'), remaining_cost__gte=0),
+            name='cable_roll_valid_balance',
+        )]
+
+    def save(self, *args, **kwargs):
+        self._sync_tenant()
+        if self.pk:
+            original = CableRoll.objects.unscoped().get(pk=self.pk)
+            if (self.opening_id, self.label, self.tenant_id, self.organization_id) != (original.opening_id, original.label, original.tenant_id, original.organization_id):
+                raise ValidationError('Roll origin and identity are immutable.')
+        if self.opening.tenant_id != self.tenant_id:
+            raise ValidationError('Roll opening belongs to another tenant.')
+        if self.remaining_meters > self.opening.meters or self.remaining_cost > self.opening.transferred_cost:
+            raise ValidationError('Roll remainder exceeds its opening.')
+        super().save(*args, **kwargs)
 
 
 class StockAdjustment(TenantModel):
@@ -487,6 +515,7 @@ class Cart(TenantModel):
 
 
 class CartLine(models.Model):
+    cable_pieces = models.JSONField(default=list, blank=True)
     packaging = models.ForeignKey('products.ProductPackaging', on_delete=models.PROTECT, null=True, blank=True, editable=False)
     packaging_version = models.PositiveIntegerField(null=True, blank=True, editable=False)
     unit_factor = models.DecimalField(max_digits=16, decimal_places=6, null=True, blank=True, editable=False)
@@ -581,6 +610,8 @@ class InventorySaleLine(models.Model):
     tenant = models.ForeignKey('users.Organization', on_delete=models.PROTECT, related_name='tenant_inventory_sale_lines', db_index=True)
     sale = models.ForeignKey(InventorySale, on_delete=models.PROTECT, related_name='lines')
     billing_line = models.OneToOneField('billing.BillingLineItem', on_delete=models.PROTECT, related_name='inventory_sale_line')
+    cable_roll = models.ForeignKey(CableRoll, null=True, blank=True, on_delete=models.PROTECT, related_name='sales')
+    cable_piece_sources = models.JSONField(default=list, blank=True)
     cost_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
     net_revenue = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal('0.00'))
     created_at = models.DateTimeField(auto_now_add=True)
@@ -595,6 +626,11 @@ class InventorySaleLine(models.Model):
             self.tenant_id = self.sale.tenant_id
         if self.billing_line_id and self.tenant_id != self.billing_line.tenant_id:
             raise ValidationError('Billing line belongs to another tenant.')
+        if self.cable_roll_id and (self.cable_roll.tenant_id != self.tenant_id
+                or self.cable_roll.opening.rule.meter_product_id != self.billing_line.product_id):
+            raise ValidationError('Sale roll must belong to the same tenant and meter SKU.')
+        if self.pk and self.cable_roll_id:
+            raise ValidationError('Posted cable sale snapshots are immutable.')
         super().save(*args, **kwargs)
 
 

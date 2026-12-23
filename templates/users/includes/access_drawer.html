@@ -2,7 +2,7 @@
   <div class="team-drawer__panel" tabindex="-1">
     <header class="team-drawer__header">
       <div class="team-member-cell"><span class="team-avatar" aria-hidden="true">{{ member.initials }}</span><span><h2 id="team-drawer-title-{{ member.id }}">{{ member.display_name }}</h2><p>{{ member.user.email|default:"No email address" }}</p></span></div>
-      <button type="button" class="jims-btn jims-btn-quiet jims-btn-compact" data-team-drawer-close aria-label="Close access panel">×</button>
+      <button type="button" class="jims-btn jims-btn-quiet jims-btn-compact" data-team-drawer-close aria-label="Close access panel">{% include "components/icons/x.html" with icon_class="h-4 w-4" only %}</button>
     </header>
     <div class="team-drawer__context"><span>{{ ACTIVE_ORGANIZATION.name }} workspace</span>{% include "users/includes/status_badge.html" with member=member %}</div>
     <form method="post" action="{% url 'update_member_access' member.id %}" class="team-access-form" data-team-access-form data-confirm="Changing this base role or access changes what this member can do immediately in this workspace." data-confirm-title="Save access changes?" data-confirm-action="Save access changes">

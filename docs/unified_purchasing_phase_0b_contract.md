@@ -14,9 +14,7 @@ This contract protects the purchasing foundation while the workspace, high-volum
 - Weighted-average movement cost is the authoritative future-sale cost floor whenever positive movement-backed stock exists; otherwise the product buying price is used.
 - Net pre-tax unit revenue must be strictly greater than the applicable cost floor. Equality is not allowed.
 - Receiving higher-cost stock is allowed even when it produces a pricing warning.
-- Once inventory movement history exists, the product's selected sales/stock unit is immutable. A unit correction requires an explicitly approved inventory reconciliation; an ordinary catalog edit must never reinterpret historical quantities or costs.
-- Adopting a different unit after any stock, purchase, cart, or billing history creates a separate tenant-scoped successor product with a new SKU and zero stock. The old product becomes inactive, all historical references remain attached to it, and an idempotent audit event records the decision and reason.
-- The successor workflow never performs package conversion, stock transfer, cost conversion, or historical reassignment. Verified physical quantities enter only through the approved receiving or inventory-reconciliation boundary.
+- The product's selected sales/stock unit becomes immutable once stock, purchase, cart, billing, or packaging history exists. Historical quantities and costs retain their original unit. Verified physical quantities enter through the approved receiving or inventory-reconciliation workflow.
 - Deployments must run the read-only `audit_product_units --fail-on-drift` gate. Any reported mismatch requires explicit review before the affected invoices are paid or a new release starts.
 
 ## Transaction invariants
@@ -77,6 +75,8 @@ python manage.py test --keepdb
 
 Phase 2 may introduce the compact high-volume line grid, keyboard entry, bulk selection, and server-side product search. Inline supplier/category/product creation and spreadsheet import remain later, separately approved work.
 
+The purchase grid may let a user with `products.update` explicitly change a selected product's standard selling price. This is a catalog update, never a purchase-line amount: it is tenant-scoped, validated above the current cost floor, audited, and saved in the same transaction as the draft purchase. Users without product-update permission see the current value read-only. Purchase quantity, unit cost, purchase total, stock and confirmed history are not changed by this control.
+
 ### Phase 2 search contract
 
 The purchase product search endpoint is authenticated, permission-protected, tenant-scoped, read-only, paginated, and limited to active physical stock-tracked products. It may return only the metadata required by the purchase combobox; it must not expose cross-tenant catalog data. Product buying price may be returned as an exact decimal string only to users with the existing stock-cost viewing permission. Selecting a product (including through the bulk picker) prefills the editable same-unit purchase cost from that catalog default, including zero. Loading a draft or validation errors never replaces submitted costs; imports retain their explicit costs. This default is not the weighted-average ledger cost and does not change catalog prices or stock. Brand/model metadata may assist product identification. The server-side form and confirmation service remain authoritative even when the browser uses search results to populate a row.
@@ -101,7 +101,9 @@ The earlier quick-create endpoint may create an active physical stock product fr
 
 ### Full-form creation from a purchase
 
-The purchase workspace opens the owning supplier and catalog create forms in a large, keyboard-accessible dialog. All fields and custom product fields on those pages remain available, with their existing server validation, file handling, permissions, tenant scoping, and audit behavior. The purchase context fixes a new supplier as active and a new catalog item as active, physical, and stock-tracked so the saved record can be selected on the purchase. Creation alone never changes stock; the purchase still follows its normal draft and receipt flow. The catalog create form can use the category quick-create endpoint to add a category with one active tenant unit, then select that category and unit without losing product form entries. The earlier minimal supplier and product quick-create endpoints remain available for compatibility but are no longer used by these dialogs.
+The purchase workspace opens the owning supplier form and the same catalog grid used by `/products/create/`. The product dialog starts with one row and supports adding or pasting more up to the available purchase capacity and the catalog's batch limit. It shares catalog validation, custom fields, file handling, pricing, audit, and the permission-gated second selling unit workflow. Opening and submitting the product dialog requires both `purchases.create` and `products.create`. The purchase context fixes a new supplier as active and each new product as active, physical, and stock-tracked. The category quick-create endpoint remains available to authorized users and selects the new category and default unit on the current row.
+
+Saving creates catalog records atomically and adds the products to the open purchase in entry order, with the same metadata and cost visibility as purchase search. A retry with the same token and payload returns the same eligible product IDs. Catalog creation posts no stock and saves no purchase. Quantities, serial numbers, and other receiving details are entered on purchase rows and validated by the normal draft and receipt flow. The earlier form and quick-create endpoints remain available for compatibility.
 
 ### Phase 4A receipt-review contract
 

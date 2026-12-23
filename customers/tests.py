@@ -1261,7 +1261,9 @@ class CustomerRBACIsolationTests(TestCase):
         self.assertContains(response, 'max-w-[80rem]')
         self.assertContains(response, 'class="jims-form-section" data-customer-form')
         self.assertContains(response, 'lg:grid-cols-[minmax(0,1fr)_18rem]')
-        self.assertContains(response, 'sm:w-[320px]')
+        self.assertContains(response, 'class="jims-entry-fields"')
+        self.assertContains(response, '<caption class="sr-only">Selected service packages</caption>', html=True)
+        self.assertContains(response, '<th scope="col">Monthly charge</th>', html=True)
         self.assertContains(response, 'id="customer-summary-title"')
         self.assertContains(response, 'Back to customers')
         self.assertContains(response, 'data-unsaved-form')
@@ -1402,7 +1404,7 @@ class CustomerRBACIsolationTests(TestCase):
         self.assertContains(response, "Populated Business Fiber")
         self.assertContains(response, "10.20.30.40")
         self.assertRegex(response.content.decode(), r'<details class="group mt-5 rounded-lg border border-slate-200 bg-white" open>')
-        self.assertRegex(response.content.decode(), r'<details class="group md:col-span-8" open>')
+        self.assertRegex(response.content.decode(), r'<details class="group jims-entry-field-wide" open>')
 
     def test_walk_in_edit_renders_internet_service_as_conditional(self):
         self.customer_a.customer_type = "random"
@@ -1412,9 +1414,9 @@ class CustomerRBACIsolationTests(TestCase):
         response = self.client.get(reverse("customer-update", args=[self.customer_a.pk]))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(
-            response,
-            'id="internet-section" class="rounded-lg border border-slate-200 bg-white p-4 sm:p-6 hidden"',
+        self.assertRegex(
+            response.content.decode(),
+            r'<section id="internet-section" class="[^"]*\bhidden\b"',
         )
         self.assertNotContains(response, "No Internet package")
 
@@ -1463,7 +1465,8 @@ class CustomerRBACIsolationTests(TestCase):
         response = self.client.get(reverse("customer-update", args=[self.customer_a.pk]))
 
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Grandfathered Fiber")
+        self.assertContains(response, '<th scope="row">Grandfathered Fiber</th>', html=True)
+        self.assertContains(response, '<td class="tabular-nums">TZS 65,000</td>', html=True)
         self.assertContains(response, "Inactive")
         self.assertRegex(response.content.decode(), rf'value="{package.pk}"[^>]*checked')
 

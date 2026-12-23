@@ -35,9 +35,9 @@ class InventoryModuleNavigationTests(SimpleTestCase):
             with self.subTest(path=path):
                 html = self.render_nav(path, **permissions)
                 self.assertEqual(html.count('aria-current="page"'), 1)
-                self.assertIn(f'aria-current="page"', html)
                 current_start = html.index('aria-current="page"')
-                self.assertIn(f"<span>{label}</span>", html[current_start:current_start + 500])
+                current_end = html.index('</a>', current_start)
+                self.assertIn(f"<span>{label}</span>", html[current_start:current_end])
 
     def test_permission_specific_links_do_not_leak(self):
         limited = self.render_nav("/inventory/")

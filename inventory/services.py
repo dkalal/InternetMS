@@ -5,7 +5,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from audit.models import AuditLog
@@ -339,6 +339,8 @@ class InventoryService:
         quantity_delta = money(raw_quantity)
         if quantity_delta == 0:
             raise InventoryError('Adjustment quantity cannot be zero.')
+        if quantity_delta < 0 and BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
+            raise InventoryError("Linked meter write-down requires an audited roll reconciliation.")
         if quantity_delta > 0 and BoxOpeningRule.objects.unscoped().filter(tenant=organization, meter_product=product).exists():
             raise InventoryError('Use box opening to increase stock for this meter SKU.')
         if product.item_type == Product.ItemType.SERVICE or not product.track_stock:
@@ -440,7 +442,8 @@ class InventoryService:
         return sale
 
     @classmethod
-    def complete_invoice_sale(cls, *, organization, invoice: BillingDocument, receipt: BillingDocument, actor):
+    @transaction.atomic
+    def complete_invoice_sale(cls, *, organization, invoice: BillingDocument, receipt: BillingDocument, actor, support_session=None):
         sale = cls.ensure_invoice_sale(organization=organization, invoice=invoice)
         if sale is None:
             return None
@@ -457,10 +460,18 @@ class InventoryService:
         from .packaging_sales import validate_sale_line, validate_selection, selections_for, post_allocations
         from .models import StockContainer
         container_ids = []
+        linked_product_ids = set()
+        linked_rules = BoxOpeningRule.objects.unscoped().filter(
+            tenant=organization, organization=organization,
+        ).filter(Q(box_product_id__in=products) | Q(meter_product_id__in=products))
+        for box_id, meter_id in linked_rules.values_list('box_product_id', 'meter_product_id'):
+            linked_product_ids.update((box_id, meter_id))
         for line in product_lines:
             if line.product_id not in products:
                 raise PermissionDenied('Invoice product unavailable in the active tenant.')
             line.product = products[line.product_id]
+            if line.product_id in linked_product_ids and line.quantity != line.quantity.to_integral_value():
+                raise InventoryError('Sell linked box and meter products in whole quantities. Review the invoice.')
             if line.product.packaging_enabled or line.unit_factor is not None:
                 try:
                     validate_sale_line(organization=organization, line=line)
@@ -472,6 +483,27 @@ class InventoryService:
                 cls._locked_product_and_balance(organization=organization, product_id=product.pk, packaging_receipt=product.packaging_enabled)
         locked_containers = {c.pk: c for c in StockContainer.objects.unscoped().select_for_update().filter(
             tenant=organization, organization=organization, pk__in=container_ids).order_by('pk')}
+        from .cable_rolls import verified_rolls, choose_roll, allocate_pieces, consume, authorize_sale
+        meter_ids = set(linked_rules.values_list('meter_product_id', flat=True))
+        if meter_ids.intersection(products):
+            authorize_sale(organization=organization, actor=actor, support_session=support_session)
+        selected_rolls = {}
+        piece_allocations = {}
+        for product_id in sorted(meter_ids.intersection(products)):
+            product = products[product_id]
+            _, balance = cls._locked_product_and_balance(organization=organization, product_id=product_id)
+            rolls = verified_rolls(organization=organization, product=product, quantity=balance.quantity)
+            entries = [entry for entry in product_lines if entry.product_id == product_id]
+            if any(entry.cable_pieces for entry in entries):
+                if len(entries) != 1:
+                    raise InventoryError('Use one line for this cable product when selling multiple pieces.')
+                entry = entries[0]
+                allocation = allocate_pieces(rolls, entry.quantity, entry.cable_pieces)
+                selected_rolls[product_id] = allocation[0][0]
+                piece_allocations[product_id] = allocation
+            else:
+                required = sum((entry.quantity for entry in entries), Decimal(0))
+                selected_rolls[product_id] = choose_roll(rolls, required)
         for line in product_lines:
             if line.unit_factor is not None:
                 continue
@@ -511,6 +543,9 @@ class InventoryService:
             allocated_discount = discount_shares[line.pk]
             net_revenue = money(line.line_total - allocated_discount)
             cost_total = Decimal('0.00')
+            cable_roll = selected_rolls.get(product.pk)
+            allocation = piece_allocations.get(product.pk)
+            piece_sources = []
 
             if product.item_type == Product.ItemType.PHYSICAL and product.track_stock:
                 locked_product, balance = cls._locked_product_and_balance(organization=organization, product_id=product.pk,
@@ -526,6 +561,8 @@ class InventoryService:
                         raise InventoryError(str(exc)) from exc
                 if quantity <= 0 or balance.quantity < quantity:
                     raise InventoryError(f'Insufficient stock for {product.name}. Available: {balance.quantity}.')
+                if quantity != quantity.to_integral_value() and BoxOpeningRule.includes_product(product):
+                    raise InventoryError('Sell linked box and meter SKUs in whole quantities.')
                 if product.is_serialized:
                     if quantity != quantity.to_integral_value():
                         raise InventoryError(f'{product.name} must be sold in whole serialized units.')
@@ -559,16 +596,25 @@ class InventoryService:
                             (balance.quantity - quantity) * movement_unit_cost,
                         )
                     else:
-                        opening = BoxOpening.objects.unscoped().filter(
-                            tenant=organization, rule__meter_product=product,
-                        ).order_by('-pk').first()
-                        if opening:
-                            # Allocate the original box cost across cuts, including the final rounding residual.
-                            exact_meter_cost = opening.transferred_cost / opening.meters
+                        if cable_roll:
+                            exact_meter_cost = cable_roll.opening.transferred_cost / cable_roll.opening.meters
                             stock_cost_floor = max(stock_cost_floor, exact_meter_cost)
-                            cost_total = money(balance.quantity * exact_meter_cost) - money(
-                                (balance.quantity - quantity) * exact_meter_cost,
-                            )
+                            movement_unit_cost = cost(exact_meter_cost)
+                            if allocation:
+                                weighted_cost = Decimal(0)
+                                for roll, length in allocation:
+                                    rate = roll.opening.transferred_cost / roll.opening.meters
+                                    stock_cost_floor = max(stock_cost_floor, rate)
+                                    piece_cost = consume(roll, length)
+                                    cost_total += piece_cost
+                                    weighted_cost += rate * length
+                                    piece_sources.append({
+                                        'opening_id': roll.opening_id, 'roll_label': str(roll.label), 'meters': length,
+                                        'cost': str(piece_cost),
+                                    })
+                                movement_unit_cost = cost(weighted_cost / quantity)
+                            else:
+                                cost_total = consume(cable_roll, quantity)
                         else:
                             cost_total = money(quantity * movement_unit_cost)
 
@@ -582,7 +628,13 @@ class InventoryService:
                     )
 
                 balance.quantity = stock_quantity(balance.quantity - quantity)
-                balance.save(update_fields=['quantity', 'updated_at'])
+                if cable_roll:
+                    from .models import CableRoll
+                    remaining_value = sum(CableRoll.objects.unscoped().filter(
+                        tenant=organization, opening__rule__meter_product=product,
+                    ).values_list('remaining_cost', flat=True), Decimal(0))
+                    balance.average_cost = cost(remaining_value / balance.quantity) if balance.quantity else Decimal(0)
+                balance.save(update_fields=['quantity', 'average_cost', 'updated_at'])
                 cls._sync_legacy_stock(locked_product, balance)
                 movement = StockMovement.objects.create(
                     organization=organization,
@@ -602,6 +654,8 @@ class InventoryService:
             InventorySaleLine.objects.create(
                 sale=sale,
                 billing_line=line,
+                cable_roll=cable_roll,
+                cable_piece_sources=piece_sources,
                 cost_total=cost_total,
                 net_revenue=net_revenue,
             )
@@ -621,6 +675,8 @@ class InventoryService:
 
 
 class CartService:
+    PACK_PRICE_REVIEW_MESSAGE = 'A pack sale price has changed. Update the cart prices and review the new total before continuing.'
+
     @staticmethod
     def _line_snapshot(line):
         if line is None:
@@ -639,7 +695,7 @@ class CartService:
 
     @classmethod
     @transaction.atomic
-    def save_details(cls, *, organization, cart_id, data, actor, membership):
+    def save_details(cls, *, organization, cart_id, data, actor, membership, require_reviewed_pack_prices=False):
         from .cart_lifecycle import visible_carts
         from .forms import CartForm
         cart = visible_carts(organization=organization, actor=actor, membership=membership).select_for_update().filter(
@@ -654,7 +710,7 @@ class CartService:
         changed = form.has_changed()
         old_prices = list(cart.lines.values('id', 'unit_price'))
         cart = form.save()
-        cls.refresh_cart_prices(cart=cart)
+        cls.refresh_cart_prices(cart=cart, require_reviewed_pack_prices=require_reviewed_pack_prices)
         from billing.services import BillingService
         BillingService.compute_totals(tax_rate=cart.tax_rate, line_items=list(cart.lines.select_related('product')),
                                       discount_amount=cart.discount_amount)
@@ -694,12 +750,18 @@ class CartService:
 
     @classmethod
     @transaction.atomic
-    def adjust_line(cls, *, organization, cart_id, product_id, direction, actor, membership=None, line_id=None):
+    def adjust_line(cls, *, organization, cart_id, product_id, direction, actor, membership=None, line_id=None,
+                    quantity=None):
         from .cart_lifecycle import visible_carts
+        from .packaging_sales import CART_ITEM_UNAVAILABLE, cart_line_uses_packaging, cart_packaging_enabled
         from django.http import QueryDict
         from products.pricing import BelowCostError, validate_net_unit_price
-        if direction not in {'add', 'increase', 'decrease'}:
+        if direction not in {'add', 'increase', 'decrease', 'set'}:
             raise InventoryError('Unsupported quantity action.')
+        if direction == 'set':
+            if line_id is None:
+                raise InventoryError('Choose an existing cart item.')
+            quantity = CartLine._meta.get_field('quantity').formfield(min_value=Decimal('0.01')).clean(quantity)
         cart = visible_carts(organization=organization, actor=actor, membership=membership).select_for_update().filter(
             pk=cart_id, status=Cart.Status.DRAFT,
         ).first()
@@ -708,13 +770,17 @@ class CartService:
         product = Product.objects.select_for_update().filter(tenant=organization, pk=product_id, is_active=True).first()
         if product is None or product.is_serialized:
             raise InventoryError('Choose an available non-serialized product.')
+        packaging_enabled = cart_packaging_enabled()
         if product.packaging_enabled:
+            if not packaging_enabled:
+                raise InventoryError(CART_ITEM_UNAVAILABLE)
             from .packaging_sales import validate_sale_line, suggest
             line = cart.lines.select_for_update().filter(tenant=organization, product=product, pk=line_id).first() if line_id else None
             if line is None:
                 raise InventoryError('Choose a selling unit and review physical pieces before adding this product.')
             validate_sale_line(organization=organization, line=line)
-            quantity = line.quantity + (1 if direction in {'add', 'increase'} else -1)
+            if direction != 'set':
+                quantity = line.quantity + (1 if direction in {'add', 'increase'} else -1)
             if quantity <= 0:
                 return cls.remove_line(organization=organization, cart_id=cart.pk, line_id=line.pk, actor=actor, membership=membership)
             line.quantity = quantity
@@ -727,10 +793,25 @@ class CartService:
             data.update(product=str(product.pk), quantity=str(quantity), discount_amount=str(line.discount_amount),
                         sale_packaging=str(line.packaging_id or ''), sale_configuration=str(line.packaging_version))
             for pk, amount in suggest(organization=organization, line=line, used=used):
-                data[f'container_{pk}'] = str(amount)
+                data[f'container_{pk}'] = format(amount.normalize(), 'f')
             cls.save_line(organization=organization, cart_id=cart.pk, line_id=line.pk, data=data, actor=actor, membership=membership)
             return cart
+        if direction == 'set':
+            line = cart.lines.select_for_update().filter(tenant=organization, product=product, pk=line_id).first()
+            if line is None:
+                raise InventoryError('This item is unavailable in the draft sale.')
+            if line.cable_pieces:
+                raise InventoryError('Edit the item to change the cable piece lengths.')
+            data = QueryDict('', mutable=True)
+            data.update(product=str(product.pk), quantity=str(quantity), discount_amount=str(line.discount_amount))
+            cls.save_line(organization=organization, cart_id=cart.pk, line_id=line.pk, data=data,
+                          actor=actor, membership=membership)
+            return cart
         line = cart.lines.select_for_update().filter(tenant=organization, product=product).first()
+        if line and not packaging_enabled and cart_line_uses_packaging(line):
+            raise InventoryError(CART_ITEM_UNAVAILABLE)
+        if line and line.cable_pieces:
+            raise InventoryError('Edit the item to change the cable piece lengths.')
         if direction == 'decrease':
             if line is None:
                 return cart
@@ -763,6 +844,7 @@ class CartService:
         """Add quantities/serials to one product line; edits replace its values."""
         from .cart_lifecycle import visible_carts
         from .forms import CartLineForm
+        from .packaging_sales import CART_ITEM_UNAVAILABLE, cart_packaging_enabled
         from users.permissions import PermissionCode, has_tenant_permission
 
         if not has_tenant_permission(actor, organization, PermissionCode.CART_MANAGE, membership=membership):
@@ -782,10 +864,19 @@ class CartService:
             raise ValidationError(dict(incoming.errors))
         data = incoming.data
         product = incoming.cleaned_data['product']
+        if not cart_packaging_enabled():
+            # Packaging activation locks this same row before checking for drafts.
+            locked_product = Product.objects.select_for_update(no_key=True).filter(
+                tenant=organization, pk=product.pk, is_active=True,
+            ).first()
+            if locked_product is None or locked_product.packaging_enabled:
+                raise InventoryError(CART_ITEM_UNAVAILABLE)
         if not line_id:
             line = cart.lines.filter(tenant=organization, product=product, packaging_id=incoming.instance.packaging_id).first()
             old = cls._line_snapshot(line)
         if line and not line_id:
+            if line.cable_pieces or incoming.cleaned_data.get('cable_pieces'):
+                raise InventoryError('Edit the existing item to set the cable piece lengths.')
             selected = list(incoming.cleaned_data['serial_units'])
             saved_ids = list(line.serial_selections.values_list('stock_unit_id', flat=True))
             if set(saved_ids).intersection(unit.pk for unit in selected):
@@ -795,7 +886,10 @@ class CartService:
             if product.packaging_enabled:
                 for container_id, amount in line.container_selections.values_list('container_id', 'base_quantity'):
                     name = f'container_{container_id}'
-                    merged[name] = str(Decimal(merged.get(name) or '0') + amount)
+                    # Stored allocations have six decimal places. The cart
+                    # form expects whole-unit input without that storage scale.
+                    total = Decimal(merged.get(name) or '0') + amount
+                    merged[name] = format(total.normalize(), 'f')
             merged['discount_amount'] = str(line.discount_amount + incoming.cleaned_data['discount_amount'])
             merged.setlist('serial_units', [str(pk) for pk in saved_ids] + [str(unit.pk) for unit in selected])
             incoming = CartLineForm(merged, instance=line, organization=organization, cart=cart,
@@ -983,57 +1077,79 @@ class CartService:
         sale_pricing_category: str = Cart.SalePricingCategory.LEGACY_RETAIL,
         packaging=None, aggregate_base_quantity=None,
     ):
-        """Return the authoritative explicit-category POS price and audit mode.
+        """Return the POS price and the tier actually applied."""
+        from products.pricing import catalog_sale_price, resolve_sale_category
 
-        The legacy/standard POS quantity break remains for backward compatibility;
-        Technician pricing is never inferred from a logged-in user's role.
-        """
         tier_quantity = aggregate_base_quantity if aggregate_base_quantity is not None else quantity
-        category = sale_pricing_category
-        if category == Cart.SalePricingCategory.CUSTOMER_TIER:
-            category = customer.default_sale_pricing_category if customer else Product.PricingMode.STANDARD
+        category = resolve_sale_category(product=product, category=sale_pricing_category, customer=customer)
         if category == Cart.SalePricingCategory.LEGACY_RETAIL:
-            qualifies_for_wholesale = (
-                product.allow_wholesale and product.wholesale_price is not None
-                and tier_quantity >= product.wholesale_min_quantity
-            )
-            if qualifies_for_wholesale:
+            # Preserve the quantity break on older carts for ordinary items.
+            if product.allow_wholesale and product.wholesale_price is not None and tier_quantity >= product.wholesale_min_quantity:
                 category = Product.PricingMode.WHOLESALE
-            else:
-                category = Product.PricingMode.RETAIL
-        unit_price = money(packaging.price_for_sale_category(sale_pricing_category=category, base_quantity=tier_quantity)
-                           if packaging else product.price_for_sale_category(sale_pricing_category=category, quantity=tier_quantity))
-        if category == Product.PricingMode.WHOLESALE and (packaging.wholesale_price if packaging else product.wholesale_price) is not None and unit_price == money(packaging.wholesale_price if packaging else product.wholesale_price):
-            mode = BillingLineItem.PricingMode.WHOLESALE
-        elif category == Product.PricingMode.WHOLESALE:
-            mode = BillingLineItem.PricingMode.STANDARD
-        elif category == Product.PricingMode.TECHNICIAN:
-            mode = BillingLineItem.PricingMode.TECHNICIAN
-        elif category == Product.PricingMode.STANDARD:
-            mode = BillingLineItem.PricingMode.STANDARD
-        else:
-            mode = BillingLineItem.PricingMode.RETAIL
-        return unit_price, mode
+        price, mode = catalog_sale_price(product=product, category=category, quantity=tier_quantity,
+                                         packaging=packaging, package_quantity=quantity)
+        return money(price), mode
 
     @classmethod
-    def refresh_cart_prices(cls, *, cart: Cart):
+    def quoted_line_prices(cls, *, cart, lines):
+        base_totals = {}
+        for line in lines:
+            base_totals[line.product_id] = base_totals.get(line.product_id, Decimal('0')) + (line.base_quantity or line.quantity)
+        return {
+            line.pk: cls.line_pricing(
+                product=line.product, quantity=line.quantity, customer=cart.customer,
+                sale_pricing_category=cart.sale_pricing_category, packaging=line.packaging,
+                aggregate_base_quantity=base_totals[line.product_id] if line.product.packaging_enabled else None,
+            )
+            for line in lines
+        }
+
+    @classmethod
+    def refresh_cart_prices(cls, *, cart: Cart, require_reviewed_pack_prices=False):
         """Keep the draft preview aligned with the price that checkout will issue."""
-        for line in cart.lines.select_related('product', 'packaging').all():
+        from .packaging_sales import CART_REMOVE_UNAVAILABLE_ITEMS, cart_line_uses_packaging, cart_packaging_enabled
+
+        lines = list(cart.lines.select_related('product', 'packaging'))
+        if not cart_packaging_enabled() and any(cart_line_uses_packaging(line) for line in lines):
+            raise InventoryError(CART_REMOVE_UNAVAILABLE_ITEMS)
+        prices = cls.quoted_line_prices(cart=cart, lines=lines)
+        for line in lines:
             if line.unit_factor is not None:
                 from .packaging_sales import validate_sale_line
                 validate_sale_line(organization=cart.tenant, line=line)
-            unit_price, _ = cls.line_pricing(
-                product=line.product, quantity=line.quantity, customer=cart.customer,
-                sale_pricing_category=cart.sale_pricing_category,
-                packaging=line.packaging,
-                aggregate_base_quantity=sum((other.base_quantity or other.quantity for other in cart.lines.filter(product_id=line.product_id)), Decimal('0')) if line.product.packaging_enabled else None,
-            )
+            unit_price, _ = prices[line.pk]
             if money(line.unit_price) != unit_price:
+                if require_reviewed_pack_prices and line.product.packaging_enabled:
+                    raise InventoryError(cls.PACK_PRICE_REVIEW_MESSAGE)
                 line.unit_price = unit_price
                 line.save(update_fields=['unit_price', 'updated_at'])
         from billing.services import BillingService
         BillingService._validate_product_cost_floors(organization=cart.tenant, actor=None,
-            line_items=list(cart.lines.select_related('product')), document_discount=cart.discount_amount)
+            line_items=lines, document_discount=cart.discount_amount)
+
+    @classmethod
+    @transaction.atomic
+    def update_draft_prices(cls, *, organization, cart_id, actor, membership):
+        from .cart_lifecycle import business_linked, visible_carts
+
+        cart = visible_carts(organization=organization, actor=actor, membership=membership).select_for_update().filter(
+            pk=cart_id, status=Cart.Status.DRAFT,
+        ).first()
+        if cart is None:
+            raise PermissionDenied('Draft cart unavailable.')
+        if business_linked(cart) or cart.converted_at:
+            raise InventoryError('This draft has unexpected business links. Ask a manager to review it.')
+
+        def prices():
+            return {str(pk): str(price) for pk, price in cart.lines.values_list('pk', 'unit_price')}
+
+        before = prices()
+        cls.refresh_cart_prices(cart=cart)
+        cls.validate_discount_authority(cart=cart, actor=actor, membership=membership)
+        after = prices()
+        if before != after:
+            cls.record_activity(cart=cart, actor=actor, membership=membership, kind='prices_updated',
+                                old_value={'prices': before}, new_value={'prices': after})
 
     @classmethod
     @transaction.atomic
@@ -1098,6 +1214,7 @@ class CartService:
     @transaction.atomic
     def convert(cls, *, organization, cart_id: int, target: str, actor, membership=None):
         from billing.services import BillingService, LineItemInput
+        from .packaging_sales import CART_REMOVE_UNAVAILABLE_ITEMS, cart_line_uses_packaging, cart_packaging_enabled
 
         cart = Cart.objects.unscoped().select_for_update().filter(pk=cart_id, tenant=organization).first()
         if cart is None:
@@ -1120,22 +1237,22 @@ class CartService:
             raise InventoryError('Cart can only become a quotation or invoice.')
         if cart.customer_id and cart.shipping_address.strip():
             raise InventoryError('A walk-in shipping address cannot be used with a registered customer.')
-        cls.validate_restored(cart=cart)
-        lines = list(cart.lines.select_related('product').prefetch_related('serial_selections__stock_unit').order_by('id'))
+        lines = list(cart.lines.select_related('product', 'packaging').prefetch_related('serial_selections__stock_unit').order_by('id'))
         if not lines:
             raise InventoryError('Add at least one cart item before conversion.')
+        if not cart_packaging_enabled() and any(cart_line_uses_packaging(line) for line in lines):
+            raise InventoryError(CART_REMOVE_UNAVAILABLE_ITEMS)
+        cls.validate_restored(cart=cart)
         customer = cart.customer or cls._walk_in_customer(organization=organization, label=cart.walk_in_name)
+        prices = cls.quoted_line_prices(cart=cart, lines=lines)
         inputs = []
         for line in lines:
             if line.product.tenant_id != organization.id or not line.product.is_active:
                 raise InventoryError('A cart product is unavailable.')
-            fixed_price, pricing_mode = cls.line_pricing(
-                product=line.product, quantity=line.quantity, customer=customer,
-                sale_pricing_category=cart.sale_pricing_category,
-                packaging=line.packaging,
-                aggregate_base_quantity=sum((other.base_quantity or other.quantity for other in cart.lines.filter(product_id=line.product_id)), Decimal('0')) if line.product.packaging_enabled else None,
-            )
+            fixed_price, pricing_mode = prices[line.pk]
             if money(line.unit_price) != fixed_price:
+                if line.product.packaging_enabled:
+                    raise InventoryError(cls.PACK_PRICE_REVIEW_MESSAGE)
                 line.unit_price = fixed_price
                 line.save(update_fields=['unit_price', 'updated_at'])
             if line.discount_amount < 0 or line.discount_amount > line.quantity * fixed_price:
@@ -1149,6 +1266,7 @@ class CartService:
                     product_id=line.product_id,
                     description=line.product.name,
                     quantity=line.quantity,
+                    cable_pieces=line.cable_pieces,
                     unit_price=fixed_price,
                     discount_amount=line.discount_amount,
                     pricing_mode=pricing_mode,
@@ -1178,6 +1296,8 @@ class CartService:
         )
         document_lines = list(document.items.order_by('id'))
         for cart_line, document_line in zip(lines, document_lines):
+            if cart_line.product.packaging_enabled and document_line.unit_price != cart_line.unit_price:
+                raise InventoryError(cls.PACK_PRICE_REVIEW_MESSAGE)
             for selection in cart_line.serial_selections.all():
                 DocumentSerialSelection.objects.create(
                     organization=organization,
@@ -1206,10 +1326,11 @@ class CartService:
 
     @classmethod
     @transaction.atomic
-    def checkout(cls, *, organization, cart_id, actor, payment_method, payment_reference='', membership=None):
+    def checkout(cls, *, organization, cart_id, actor, payment_method, cash_received=None, payment_reference='', membership=None):
         """Complete a full cart payment once, including reference-free retries."""
         from billing.services import BillingService
         from users.permissions import PermissionCode, has_tenant_permission, can_view_sales_document
+        from .packaging_sales import cart_line_uses_packaging, cart_packaging_enabled
 
         for permission in (PermissionCode.CART_MANAGE, PermissionCode.PAYMENT_REGISTER):
             if not has_tenant_permission(actor, organization, permission, membership=membership):
@@ -1232,6 +1353,10 @@ class CartService:
                 if cart.invoice.status != BillingDocument.Status.PAID:
                     raise InventoryError('This invoice needs review in billing before payment.')
                 return receipt
+            if not cart_packaging_enabled() and any(
+                cart_line_uses_packaging(line) for line in cart.lines.select_related('product')
+            ):
+                raise InventoryError('Open the existing invoice in Billing to review payment.')
         if payment_method not in {'cash', 'bank', 'mobile_money', 'card', 'other'}:
             raise InventoryError('Select a valid payment method.')
         if len(payment_reference) > 80:
@@ -1240,10 +1365,25 @@ class CartService:
             organization=organization, cart_id=cart_id, target=BillingDocument.DocumentType.INVOICE,
             actor=actor, membership=membership,
         )
+        if payment_method == 'cash':
+            if cash_received is None:
+                raise InventoryError('Enter the amount of cash received.')
+            try:
+                tendered = Decimal(str(cash_received))
+                normalized_tendered = money(tendered)
+            except (ArithmeticError, TypeError, ValueError):
+                raise InventoryError('Enter a valid cash amount.') from None
+            if tendered != normalized_tendered or normalized_tendered <= Decimal('0.00'):
+                raise InventoryError('Cash received must be a positive amount with no more than two decimal places.')
+            if normalized_tendered < invoice.total:
+                raise InventoryError(
+                    f'Cash received is below the sale total ({invoice.total:,.2f} TZS).'
+                )
         return BillingService.create_receipt_from_invoice(
             organization=organization, created_by=actor, invoice_id=invoice.pk,
             amount_paid=invoice.total, payment_date=timezone.localdate(),
             payment_method=payment_method, payment_reference=payment_reference,
+            cash_received=tendered if payment_method == 'cash' else None,
         )
 
     @classmethod

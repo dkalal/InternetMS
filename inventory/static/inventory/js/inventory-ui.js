@@ -190,9 +190,12 @@
 
       function placeTrackingPanel() {
         if (!selectedLine) return;
-        var host = window.matchMedia('(max-width: 1399px)').matches
-          ? selectedLine.querySelector('[data-mobile-tracking-host]') : workspaceColumns;
-        if (trackingPanel.parentNode !== host) host.appendChild(trackingPanel);
+        var useAside = getComputedStyle(workspaceColumns).getPropertyValue('--purchase-tracking-aside').trim() === '1';
+        var host = useAside ? workspaceColumns : selectedLine.querySelector('[data-inline-tracking-host]');
+        if (trackingPanel.parentNode === host) return;
+        var focused = document.activeElement;
+        host.appendChild(trackingPanel);
+        if (trackingPanel.contains(focused)) focused.focus({ preventScroll: true });
       }
 
       function openLineDetails(line) {
@@ -331,7 +334,9 @@
                 base_unit: result.unit || "Unit",
                 serialized: Boolean(result.serialized),
                 expiry: Boolean(result.expiry),
-                buying_price: result.buying_price, packaging_enabled: result.packaging_enabled, packaging_version: result.packaging_version, packaging_options: result.packaging_options
+                buying_price: result.buying_price,
+                selling_price: result.selling_price,
+                packaging_enabled: result.packaging_enabled, packaging_version: result.packaging_version, packaging_options: result.packaging_options
               };
               input.value = result.name || result.text;
               closeList();
@@ -441,8 +446,10 @@
           (number(quantity.value) * (option ? number(option.factor) : 1)) + ' ' + meta.base_unit : '';
         if (unitCost) unitCost.setAttribute('aria-label', 'Cost per ' + (option ? option.label : (meta ? meta.base_unit : 'unit')));
         var priceHint = line.querySelector("[data-buying-price-hint]");
-        if (priceHint) priceHint.textContent = meta && meta.buying_price != null
-          ? 'Buying: TZS ' + formatPurchaseCost(meta.buying_price) + ' / ' + meta.base_unit + ' (editable)' : '';
+        if (priceHint) priceHint.textContent = purchaseBuyingHint(meta);
+        var sellingHint = line.querySelector("[data-selling-price-hint]");
+        if (sellingHint) sellingHint.textContent = meta && meta.selling_price != null
+          ? 'per ' + (meta.base_unit || 'unit') : '';
         var total = line.querySelector("[data-line-total]");
         if (total) total.textContent = product && product.value
           ? tzsDisplayFormatter.format(number(quantity && quantity.value) * number(unitCost && unitCost.value)) : '—';
@@ -469,8 +476,8 @@
         var detail = line.querySelector('[data-open-line-details]');
         if (detail) {
           detail.textContent = meta && meta.serialized ? 'Serials ' + count + '/' + needed :
-            meta && meta.expiry ? (expiry && expiry.value ? 'Expiry set' : 'Expiry required') : batch && batch.value ? 'Batch set' : '—';
-          detail.setAttribute('aria-label', 'Tracking details for line ' + (activeLines().indexOf(line) + 1) + ': ' + (detail.textContent === '—' ? 'Add batch reference' : detail.textContent));
+            meta && meta.expiry ? (expiry && expiry.value ? 'Expiry set' : 'Expiry required') : batch && batch.value ? 'Batch set' : 'Add details';
+          detail.setAttribute('aria-label', 'Tracking details for line ' + (activeLines().indexOf(line) + 1) + ': ' + detail.textContent);
           if (line.dataset.lineInvalid === 'true') {
             var hiddenError = line.querySelector('[data-line-tracking] [role="alert"], [data-line-serials] [role="alert"], [data-line-expiry] [role="alert"]') ||
               (selectedLine === line ? trackingFields.querySelector('[role="alert"]') : null);
@@ -506,6 +513,17 @@
         return String(value).replace(/(\.\d*?)0+$/, '$1').replace(/\.$/, '');
       }
 
+      function purchaseBuyingHint(meta) {
+        if (!meta || meta.buying_price == null) return '';
+        var hint = 'Buying: TZS ' + formatPurchaseCost(meta.buying_price) + ' / ' + meta.base_unit;
+        ((meta.packaging_enabled && meta.packaging_options) || []).forEach(function (option) {
+          if (option.estimated_buying_cost != null) {
+            hint += ' · Estimated: TZS ' + formatPurchaseCost(option.estimated_buying_cost) + ' / ' + option.label;
+          }
+        });
+        return hint;
+      }
+
       function applyBuyingPrice(line) {
         var product = line.querySelector("select[name$='-product']");
         var meta = product && productMeta[product.value];
@@ -513,6 +531,12 @@
         // Only an explicit product selection supplies a default. Loading a draft,
         // validation rerender, and edits to quantity/cost preserve entered values.
         if (cost) cost.value = meta && meta.buying_price != null ? formatPurchaseCost(meta.buying_price) : "";
+        var sellingPrice = line.querySelector("input[name$='-standard_selling_price']");
+        var sellingHint = line.querySelector("[data-selling-price-hint]");
+        if (sellingPrice) sellingPrice.value = meta && meta.selling_price != null
+          ? formatPurchaseCost(meta.selling_price) : '';
+        if (sellingHint) sellingHint.textContent = meta && meta.selling_price != null
+          ? 'per ' + (meta.base_unit || 'unit') : '';
       }
 
       function bindLine(line) {
@@ -566,7 +590,9 @@
             base_unit: result.unit || "Unit",
             serialized: Boolean(result.serialized),
             expiry: Boolean(result.expiry),
-            buying_price: result.buying_price, packaging_enabled: result.packaging_enabled, packaging_version: result.packaging_version, packaging_options: result.packaging_options
+            buying_price: result.buying_price,
+            selling_price: result.selling_price,
+            packaging_enabled: result.packaging_enabled, packaging_version: result.packaging_version, packaging_options: result.packaging_options
           };
         }
         formset.appendChild(line);
@@ -583,9 +609,8 @@
         if (trackingError) openLineDetails(firstInvalid);
         firstInvalid.scrollIntoView({ block: 'center' });
       }
-      window.addEventListener('resize', function () {
-        placeTrackingPanel();
-      });
+      if (window.ResizeObserver) new ResizeObserver(placeTrackingPanel).observe(workspaceColumns);
+      else window.addEventListener('resize', placeTrackingPanel);
       if (addButton && totalForms && template) {
         addButton.addEventListener("click", function () {
           var line = appendLine(null);
@@ -598,16 +623,29 @@
       var createFrame = createDialog && createDialog.querySelector("[data-create-record-frame]");
       var createTrigger = null;
       var createDirty = false;
+      var createSaving = false;
       if (createDialog && createFrame && purchaseForm) {
         var createTitle = createDialog.querySelector("[data-create-record-title]");
         var createLoading = createDialog.querySelector("[data-create-record-loading]");
         var createClose = createDialog.querySelector("[data-close-create-record]");
+        var createPanel = createDialog.querySelector("[data-create-record-panel]");
+        var createStatus = purchaseForm.querySelector("[data-create-record-status]");
         var supplierSelect = document.getElementById("id_supplier");
 
+        function remainingPurchaseRows() {
+          var importField = purchaseForm.querySelector("[data-import-rows]");
+          try {
+            var imported = importField && importField.value ? JSON.parse(importField.value) : [];
+            if (Array.isArray(imported)) return Math.max(0, 250 - Number(totalForms.value) - imported.length);
+          } catch (error) { /* The draft can contain rejected import data. */ }
+          return 0;
+        }
+
         function closeCreateDialog(force) {
+          if (!force && createSaving) return;
           if (!force && createDirty && !window.confirm("Discard the details entered in this form?")) return;
           try {
-            createFrame.contentDocument.querySelectorAll("form[data-unsaved-form]").forEach(function (form) {
+            createFrame.contentDocument.querySelectorAll("form[data-unsaved-form], form[data-purchase-modal]").forEach(function (form) {
               form.dispatchEvent(new Event("jims:discard"));
             });
           } catch (error) { /* The frame may still be loading. */ }
@@ -617,15 +655,29 @@
           createFrame.removeAttribute("src");
           createFrame.classList.add("hidden");
           createDirty = false;
+          createSaving = createClose.disabled = false;
           if (createTrigger) createTrigger.focus();
+          createTrigger = null;
         }
 
         document.querySelectorAll("[data-create-record-url]").forEach(function (trigger) {
           trigger.addEventListener("click", function (event) {
             event.preventDefault();
+            var url = new URL(trigger.dataset.createRecordUrl, window.location.origin);
+            var isProduct = trigger.dataset.createRecordKind === "product";
+            createStatus.textContent = "";
+            if (isProduct) {
+              var remaining = remainingPurchaseRows();
+              if (!remaining) {
+                createStatus.textContent = "Check the imported rows and the 250-row purchase limit before creating products here.";
+                return;
+              }
+              url.searchParams.set("remaining", String(remaining));
+            }
             createTrigger = trigger;
             createDirty = false;
-            createTitle.textContent = trigger.dataset.createRecordKind === "supplier" ? "New supplier" : "New stock product";
+            createPanel.classList.toggle("purchase-create-products-panel", isProduct);
+            createTitle.textContent = isProduct ? "Add products to purchase" : "New supplier";
             createLoading.classList.remove("hidden");
             createFrame.classList.add("hidden");
             createFrame.title = createTitle.textContent + " form";
@@ -633,7 +685,7 @@
             createDialog.classList.add("flex");
             document.body.classList.add("overflow-hidden");
             createClose.focus();
-            createFrame.src = trigger.dataset.createRecordUrl;
+            createFrame.src = url.href;
           });
         });
         createClose.addEventListener("click", function () { closeCreateDialog(false); });
@@ -648,9 +700,32 @@
           else if (!event.shiftKey && document.activeElement === elements[elements.length - 1]) { event.preventDefault(); elements[0].focus(); }
         });
         window.addEventListener("message", function (event) {
-          if (event.origin === window.location.origin && event.source === createFrame.contentWindow && event.data && event.data.type === "jims-purchase-modal-close") closeCreateDialog(false);
+          if (event.origin !== window.location.origin || event.source !== createFrame.contentWindow || !createTrigger || !event.data) return;
+          var data = event.data;
+          if (data.type === "jims-purchase-modal-close") {
+            closeCreateDialog(false);
+            return;
+          }
+          if (createTrigger.dataset.createRecordKind !== "product") return;
+          if (data.type === "jims-purchase-products-dirty") createDirty = data.dirty;
+          if (data.type === "jims-purchase-products-saving") createSaving = createClose.disabled = data.saving;
+          if (data.type === "jims-purchase-products-created" && Array.isArray(data.products)) {
+            var firstQuantity;
+            var products = data.products.slice(0, remainingPurchaseRows());
+            products.forEach(function (product) {
+              var line = appendLine(product);
+              if (!firstQuantity) firstQuantity = line.querySelector("input[name$='-quantity']");
+            });
+            if (products.length) purchaseForm.dispatchEvent(new Event("input", { bubbles: true }));
+            var unavailable = data.unavailable_count + data.products.length - products.length;
+            createStatus.textContent = products.length + (products.length === 1 ? " product added to this purchase." : " products added to this purchase.");
+            if (unavailable) createStatus.textContent += " " + unavailable + " could not be added. Check the catalog and available purchase rows.";
+            closeCreateDialog(true);
+            if (firstQuantity) firstQuantity.focus();
+          }
         });
         createFrame.addEventListener("load", function () {
+          if (!createTrigger) return;
           var frameDocument;
           try { frameDocument = createFrame.contentDocument; } catch (error) { frameDocument = null; }
           if (!frameDocument) return;
@@ -672,17 +747,20 @@
           }
           createLoading.classList.add("hidden");
           createFrame.classList.remove("hidden");
-          frameDocument.addEventListener("input", function () { createDirty = true; });
-          frameDocument.addEventListener("change", function () { createDirty = true; });
+          if (!frameDocument.querySelector("form[data-purchase-modal]")) {
+            frameDocument.addEventListener("input", function () { createDirty = true; });
+            frameDocument.addEventListener("change", function () { createDirty = true; });
+          }
           frameDocument.addEventListener("keydown", function (event) {
-            if (event.key === "Escape" && !frameDocument.querySelector('[role="dialog"]:not([hidden])')) {
+            if (frameDocument.querySelector('dialog[open], [role="dialog"]:not([hidden]):not(.hidden)')) return;
+            if (event.key === "Escape" && !event.defaultPrevented) {
               event.preventDefault();
               closeCreateDialog(false);
             }
             if (event.key !== "Tab") return;
             var focusable = Array.prototype.filter.call(
-              frameDocument.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'),
-              function (node) { return node.offsetParent !== null; }
+              frameDocument.querySelectorAll('a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]'),
+              function (node) { return node.tabIndex >= 0 && node.offsetParent !== null; }
             );
             if ((event.shiftKey && document.activeElement === createFrame && frameDocument.activeElement === focusable[0]) ||
                 (!event.shiftKey && frameDocument.activeElement === focusable[focusable.length - 1])) {
@@ -862,11 +940,11 @@
     }
 
     var cart = document.querySelector("[data-cart-subtotal]");
-    if (cart && !document.querySelector("[data-pos]")) {
+    if (cart) {
       var discount = document.getElementById("id_discount_amount");
       var rate = document.getElementById("id_tax_rate");
 
-      function syncCartTotals() {
+      var syncCartTotals = function () {
         var subtotal = number(cart.dataset.cartSubtotal);
         var taxableSubtotal = number(cart.dataset.cartTaxableSubtotal);
         var discountValue = Math.min(Math.max(number(discount && discount.value), 0), subtotal);
@@ -878,7 +956,13 @@
         var rateOutput = document.querySelector("[data-live-tax-rate]");
         var taxOutput = document.querySelector("[data-live-tax]");
         var totalOutput = document.querySelector("[data-live-total]");
-        var paymentOutputs = document.querySelectorAll("[data-pos-payment-total]");
+        var paymentOutputs = document.querySelectorAll("[data-pos-payment-total], [data-pos-modal-total]");
+        var cashFields = document.querySelector("[data-pos-cash-fields]");
+        var cashReceived = document.querySelector("[data-pos-cash-received]");
+        var paymentMethod = document.getElementById("id_payment_method");
+        var changeWrap = document.querySelector("[data-pos-change-wrap]");
+        var changeLabel = document.querySelector("[data-pos-change-label]");
+        var changeDue = document.querySelector("[data-pos-change-due]");
         var total = taxable === 0 && taxableSubtotal === 0
           ? subtotal - discountValue
           : subtotal - discountValue + tax;
@@ -887,16 +971,46 @@
         if (taxOutput) taxOutput.textContent = tzsDisplayFormatter.format(tax);
         if (totalOutput) totalOutput.textContent = tzsDisplayFormatter.format(total);
         paymentOutputs.forEach(function (output) { output.textContent = tzsDisplayFormatter.format(total); });
-      }
+        var isCash = paymentMethod && paymentMethod.value === "cash";
+        if (cashFields) cashFields.hidden = !isCash;
+        if (changeWrap && cashReceived && isCash && cashReceived.value !== "") {
+          var difference = Math.round((number(cashReceived.value) - total) * 100) / 100;
+          changeWrap.hidden = false;
+          if (difference < 0) {
+            if (changeLabel) changeLabel.textContent = "Cash short by";
+            if (changeDue) changeDue.textContent = tzsDisplayFormatter.format(Math.abs(difference));
+          } else {
+            if (changeLabel) changeLabel.textContent = difference === 0 ? "No change due" : "Change to give";
+            if (changeDue) changeDue.textContent = tzsDisplayFormatter.format(difference);
+          }
+        } else if (changeWrap) {
+          changeWrap.hidden = true;
+        }
+      };
 
       if (discount) discount.addEventListener("input", syncCartTotals);
       if (rate) rate.addEventListener("input", syncCartTotals);
+      var cashReceivedInput = document.querySelector("[data-pos-cash-received]");
+      var paymentMethodInput = document.getElementById("id_payment_method");
+      if (cashReceivedInput) {
+        cashReceivedInput.addEventListener("input", syncCartTotals);
+        cashReceivedInput.addEventListener("change", syncCartTotals);
+      }
+      if (paymentMethodInput) paymentMethodInput.addEventListener("change", syncCartTotals);
       syncCartTotals();
     }
 
     var pos = document.querySelector("[data-pos]");
     if (pos) {
       var formatter = new Intl.NumberFormat("en-TZ", { maximumFractionDigits: 2 });
+      function catalogActionUrl(action) {
+        var target = new URL(action, window.location.href);
+        var filters = new URLSearchParams(window.location.search);
+        ["q", "category"].forEach(function (name) {
+          if (filters.has(name)) target.searchParams.set(name, filters.get(name));
+        });
+        return target.href;
+      }
       var workspace = pos.querySelector(".pos-workspace");
       function measureWorkspace() {
         if (workspace) workspace.style.setProperty("--pos-workspace-top", workspace.getBoundingClientRect().top + "px");
@@ -957,6 +1071,7 @@
           var field = document.getElementById("id_" + modalFields[modalControl]);
           if (field && Object.prototype.hasOwnProperty.call(savedModalValues, modalControl)) field.value = savedModalValues[modalControl];
         }
+        if (cart) syncCartTotals();
         modal.hidden = true;
         document.body.classList.remove("pos-modal-open");
         modalControl = null;
@@ -1029,33 +1144,53 @@
         var taxOutput = pos.querySelector("[data-live-tax]");
         var totalOutput = pos.querySelector("[data-live-total]");
         var modalTotal = pos.querySelector("[data-pos-modal-total]");
+        var cashReceived = pos.querySelector("[data-pos-cash-auto='true']");
         if (subtotal) subtotal.textContent = formatter.format(number(data.subtotal));
         if (discountOutput) discountOutput.textContent = "-" + formatter.format(number(data.discount));
         if (rateOutput) rateOutput.textContent = formatter.format(number(data.tax_rate));
         if (taxOutput) taxOutput.textContent = formatter.format(number(data.tax));
         if (totalOutput) totalOutput.textContent = formatter.format(number(data.grand_total));
         if (modalTotal) modalTotal.textContent = formatter.format(number(data.grand_total));
+        if (cashReceived) cashReceived.value = number(data.grand_total).toFixed(2);
         pos.querySelectorAll("[data-pos-line-count], [data-pos-cart-count]").forEach(function (output) {
           output.textContent = data.line_count;
         });
 
         pos.querySelectorAll("[data-pos-product-card]").forEach(function (card) {
-          var productId = card.dataset.posProductCard;
-          var line = (data.lines || []).find(function (item) { return String(item.product_id) === String(productId); });
+          var quote = (data.catalog_prices || {})[card.dataset.posProductCard];
+          if (!quote) return;
           var quantity = card.querySelector("[data-pos-card-quantity]");
-          var price = card.querySelector("[data-pos-card-price]");
+          var inCart = number(quote.quantity) > 0;
+          quantity.classList.toggle("hidden", !inCart);
+          quantity.querySelector("[data-pos-card-count]").textContent = quantityFormatter.format(number(quote.quantity));
+          card.querySelector("[data-pos-card-price]").textContent = formatter.format(number(quote.price));
           var priceLabel = card.querySelector("[data-pos-card-price-label]");
-          if (quantity) {
-            quantity.classList.toggle("hidden", !line);
-            quantity.textContent = line ? "In cart: " + quantityFormatter.format(number(line.quantity)) : "";
-          }
-          if (price && line) price.textContent = formatter.format(number(line.unit_price));
-          if (priceLabel && line) {
-            var pricingLabels = { wholesale: "Wholesale", technician: "Technician", standard: "Standard", retail: "Legacy retail" };
-            priceLabel.textContent = pricingLabels[line.pricing_mode] || "Transaction price";
+          priceLabel.textContent = quote.label;
+          priceLabel.hidden = quote.label === "Selling price" || quote.label === "Standard price";
+          card.querySelector("[data-pos-price-warning]").hidden = quote.ready;
+          var blocked = card.querySelector("[data-pos-price-blocked]");
+          var action = card.querySelector("[data-pos-price-action]");
+          var serialChoice = card.querySelector("[data-pos-serial-choice]");
+          if (blocked) blocked.hidden = quote.ready;
+          if (action) action.classList.toggle("hidden", !quote.ready);
+          if (serialChoice) {
+            if (quote.serial_url) serialChoice.href = quote.serial_url;
+            else serialChoice.removeAttribute("href");
           }
         });
+        syncCartTotals();
       }
+
+      var cashReceivedInput = document.querySelector("[data-pos-cash-received]");
+      if (cashReceivedInput) {
+        cashReceivedInput.addEventListener("input", function () {
+          cashReceivedInput.dataset.posCashAuto = "false";
+          syncCartTotals();
+        });
+        cashReceivedInput.addEventListener("change", syncCartTotals);
+      }
+      var paymentMethodInput = document.getElementById("id_payment_method");
+      if (paymentMethodInput) paymentMethodInput.addEventListener("change", syncCartTotals);
 
       var detailsForm = pos.querySelector("form[data-pos-details]");
       var detailsRequest;
@@ -1076,7 +1211,7 @@
         detailsForm.querySelectorAll("[data-pos-field-error]").forEach(function (node) { node.remove(); });
         detailsForm.querySelectorAll("[aria-invalid='true']").forEach(function (node) { node.removeAttribute("aria-invalid"); });
         var token = detailsForm.querySelector("input[name='csrfmiddlewaretoken']");
-        fetch(detailsForm.action || window.location.href, {
+        fetch(catalogActionUrl(detailsForm.action || window.location.href), {
           method: "POST",
           body: new FormData(detailsForm),
           credentials: "same-origin",
@@ -1170,7 +1305,7 @@
         error.hidden = true;
         error.textContent = "";
         if (button) button.disabled = true;
-        fetch(form.action, {
+        fetch(catalogActionUrl(form.action), {
           method: "POST", body: new FormData(form), credentials: "same-origin",
           headers: { "Accept": "application/json", "X-Requested-With": "XMLHttpRequest", "X-CSRFToken": token ? token.value : "" }
         }).then(function (response) {
@@ -1199,12 +1334,19 @@
         if (!form) return;
         event.preventDefault();
         if (adjustPending) return;
-        adjustPending = true;
         var button = form.querySelector("button");
         if (button && button.disabled) return;
+        adjustPending = true;
         if (button) button.disabled = true;
         var token = form.querySelector("input[name='csrfmiddlewaretoken']");
-        fetch(form.action, {
+        var quantityInput = form.querySelector("[data-pos-quantity]");
+        var quantityError = quantityInput && document.getElementById(quantityInput.getAttribute("aria-describedby"));
+        if (quantityError) {
+          quantityError.hidden = true;
+          quantityError.textContent = "";
+          quantityInput.removeAttribute("aria-invalid");
+        }
+        fetch(catalogActionUrl(form.action), {
           method: "POST",
           body: new FormData(form),
           credentials: "same-origin",
@@ -1221,11 +1363,19 @@
             return;
           }
           if (!result.response.ok) {
+            if (quantityError) {
+              quantityError.textContent = result.data.message || "Check the quantity and try again.";
+              quantityError.hidden = false;
+              quantityInput.setAttribute("aria-invalid", "true");
+              return;
+            }
             if (result.data.cart_html) updatePos(result.data);
             showPosFeedback(result.data.message || "The cart could not be updated.", "warning");
             return;
           }
+          var restoreQuantityFocus = quantityInput && document.activeElement === quantityInput;
           updatePos(result.data);
+          if (restoreQuantityFocus) document.getElementById(quantityInput.id)?.focus();
           if (result.data.message) showPosFeedback(result.data.message, result.data.level);
         }).catch(function () {
           showPosFeedback("Connection issue. Your cart was not changed; try again.", "warning");

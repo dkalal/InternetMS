@@ -178,12 +178,12 @@
     var slugifyPattern = /[^a-z0-9]+/g;
 
     var fieldMeta = {
-      text: {label: 'Text', icon: '📝'},
-      textarea: {label: 'Multiline text', icon: '📝'},
-      number: {label: 'Number', icon: '🔢'},
-      date: {label: 'Date', icon: '🗓️'},
-      boolean: {label: 'Yes / No', icon: '☑️'},
-      choice: {label: 'Choice', icon: '🏷️'}
+      text: {label: 'Text'},
+      textarea: {label: 'Multiline text'},
+      number: {label: 'Number'},
+      date: {label: 'Date'},
+      boolean: {label: 'Yes / No'},
+      choice: {label: 'Choice'}
     };
 
     function getMeta(value) {
@@ -306,7 +306,7 @@
       }
 
       return {
-        badge: badge.icon + ' ' + badge.label,
+        badge: badge.label,
         label: label,
         required: required,
         helpText: helpText || 'Optional help text will appear here.',

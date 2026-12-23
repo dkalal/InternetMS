@@ -7,8 +7,6 @@
     <meta name="theme-color" content="#6257df">
     <title>{% block title %}JBMS{% endblock %} · JS Business Management System</title>
 
-    <script src="https://cdn.tailwindcss.com"></script>
-    <script src="{% static 'inventory/js/tailwind-config.js' %}"></script>
     <link rel="stylesheet" href="{% static 'inventory/css/jims-ui.css' %}">
     {% if embedded_create %}<style>
       .jims-embedded .jims-sidebar, .jims-embedded .jims-app-frame > header, .jims-embedded .jims-app-frame > footer { display: none !important; }
@@ -22,6 +20,8 @@
     <link rel="stylesheet" href="{% static 'inventory/css/money-inputs.css' %}">
     <script defer src="{% static 'inventory/js/money-inputs.js' %}"></script>
     {% block extra_css %}{% endblock %}
+    <link rel="stylesheet" href="{% static 'inventory/css/jims-tailwind.css' %}">
+    <link rel="icon" href="data:,">
 </head>
 <body class="flex min-h-screen flex-col bg-slate-50 text-slate-900 antialiased {% if user.is_authenticated %}jims-auth-shell{% endif %} {% if embedded_create %}jims-embedded{% endif %} {% block body_class %}{% endblock %}">
     <a href="#main" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-[80] focus:rounded-md focus:bg-white focus:px-4 focus:py-2 focus:text-sm focus:font-semibold focus:text-slate-900 focus:shadow-lg">
@@ -37,10 +37,10 @@
                     <div class="flex min-w-0 items-center gap-3">
                         <button type="button" class="jims-btn jims-btn-secondary jims-btn-compact lg:hidden" data-nav-toggle aria-controls="primary-navigation" aria-expanded="false">
                             <span class="sr-only">Open navigation</span>
-                            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" class="h-5 w-5" aria-hidden="true"><path stroke-linecap="round" stroke-width="2" d="M4 7h16M4 12h16M4 17h16"/></svg>
+                            {% include "components/icons/menu.html" with icon_class="h-5 w-5" only %}
                         </button>
                         <button type="button" class="jims-btn jims-btn-secondary jims-btn-compact hidden lg:inline-flex" data-sidebar-collapse aria-controls="primary-navigation" aria-expanded="true" title="Minimize navigation">
-                            <span class="sr-only">Minimize navigation</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" class="h-5 w-5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m15 18-6-6 6-6"/></svg>
+                            <span class="sr-only" data-sidebar-collapse-label>Minimize navigation</span>{% include "components/icons/chevron-left.html" with icon_class="h-5 w-5" only %}
                         </button>
                         <div class="min-w-0">
                             <div class="truncate text-sm font-semibold text-slate-900">{{ ACTIVE_ORGANIZATION.name|default:"JS Business Management" }}</div>

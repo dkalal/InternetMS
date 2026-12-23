@@ -358,7 +358,13 @@ class Product(models.Model):
             return False
         if Decimal(self.quantity or 0) != 0 or int(self.stock or 0) != 0:
             return True
+        from inventory.models import InventoryBalance
+
         return any((
+            InventoryBalance.objects.filter(
+                tenant_id=self.tenant_id, product_id=self.pk,
+            ).exclude(quantity=0).exists(),
+            self.stock_units.exists(),
             self.stock_movements.exists(),
             self.purchase_lines.exists(),
             self.cart_lines.exists(),
@@ -534,11 +540,7 @@ class Product(models.Model):
                     raise ValidationError('Linked box and meter SKUs must keep their inventory unit and quantity tracking.')
             if unit_changed and (self.has_unit_history() or self.packaging_definitions.exists()):
                 raise ValidationError({
-                    'sales_unit': (
-                        'Sales/stock unit cannot be changed after transaction history exists. '
-                        'Create a separate product for the new unit and reconcile stock through '
-                        'the approved inventory workflow.'
-                    ),
+                    'sales_unit': 'Sales/stock unit cannot be changed after transaction history exists.',
                 })
         if not self.pk and (self.packaging_enabled or self.packaging_version):
             raise ValidationError('Create products without packaging, then use the packaging service.')
